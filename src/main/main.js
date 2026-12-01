@@ -11,7 +11,8 @@ const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { createOrchestrator, sessionTitle, sessionContext, claudeFound, listSessions } = require("./orchestrator");
+const { createOrchestrator, sessionTitle, sessionContext, claudeFound, listSessions, runClaude } = require("./orchestrator");
+const { createLol } = require("../integrations/lol");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
@@ -1065,15 +1066,27 @@ async function renderLocal(text, file) {
 }
 // Lo que Neo te deja, leído en voz alta al llegar (prefs.neoAloud, prendido salvo que lo apagues), con la voz de este PC: nada sale del PC.
 // No se guarda: el audio va a un archivo temporal que se borra apenas se lee. En silencio (mute) o jugando (mini) no suena.
-ipcMain.handle("neo-aloud", async (_e, text) => {
-  if (prefs.neoAloud === false || muted || mini || process.platform !== "win32") return null;
+async function localSpeech(text) {
   text = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 600);
-  if (!text) return null;
-  const file = path.join(app.getPath("temp"), `nimbo-neo-${process.pid}-${Date.now()}.wav`);
+  if (!text || muted || process.platform !== "win32") return null;
+  const file = path.join(app.getPath("temp"), `nimbo-voz-${process.pid}-${Date.now()}.wav`);
   try { await renderLocal(text, file); return new Uint8Array(await fs.promises.readFile(file)); }
   catch { return null; }
   finally { fs.promises.unlink(file).catch(() => {}); }
+}
+ipcMain.handle("neo-aloud", (_e, text) => (prefs.neoAloud === false || mini ? null : localSpeech(text)));
+// Los consejos de LoL sí suenan en modo mini: jugando a pantalla completa no ves a Nimbo, así que te los dice.
+ipcMain.handle("lol-aloud", (_e, text) => (prefs.lolTips === false ? null : localSpeech(text)));
+
+// --- League of Legends, estilo "profesor" (lol.js): solo las APIs locales oficiales de Riot; una consulta a Claude por partida ---
+const LOL_DIR = path.join(require("os").tmpdir(), "nimbo-lol");
+const lol = createLol({
+  ask: ({ args, input }) => { fs.mkdirSync(LOL_DIR, { recursive: true }); return runClaude(args, { cwd: LOL_DIR, input, env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }, timeoutMs: 120_000 }); },
+  enabled: () => prefs.lolTips !== false,
+  log: (l) => bootLog("lol: " + l),
+  onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send("lol", s); },
 });
+app.whenReady().then(() => { if (process.platform === "win32") lol.start(); });
 ipcMain.handle("say-phrase", async (_e, kind) => {
   if (prefs.cueVoice === false || process.platform !== "win32") return null;
   let text = pickPhrase("escuchando");
@@ -1824,6 +1837,12 @@ function menuTemplate() {
       checked: prefs.speak === true,
       enabled: voiceReady(),
       click: (item) => setSpeak(item.checked),
+    },
+    {
+      id: "lolTips", label: t("Consejos en tus partidas de LoL (1 consulta a Claude por partida)"),
+      type: "checkbox",
+      checked: prefs.lolTips !== false,
+      click: (item) => { prefs.lolTips = item.checked; savePrefs(); },
     },
     {
       id: "neoAloud", label: t("Leer en voz alta lo que te deja {0}", neoName()),

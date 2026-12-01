@@ -94,6 +94,8 @@ contextBridge.exposeInMainWorld("nimbo", {
   instinct: () => ipcRenderer.invoke("instinct"), // lo que Instinct anotó y espera que lo atiendas
   instinctCheck: () => ipcRenderer.invoke("instinct-check"),
   instinctName: () => ipcRenderer.invoke("instinct-name"),
+  lolAloud: (text) => ipcRenderer.invoke("lol-aloud", String(text ?? "")), // consejo de LoL en voz alta (voz de este PC)
+  onLol: (fn) => ipcRenderer.on("lol", (_e, s) => fn(s)), // { phase, select?, game?, advice?, error? } (lol.js)
   neoAloud: (text) => ipcRenderer.invoke("neo-aloud", String(text ?? "")), // → audio (.wav) de lo que te dejó Neo, o null (apagado, en silencio, jugando)
   onInstinctName: (fn) => ipcRenderer.on("instinct-name", (_e, n) => fn(n)),
   instinctDo: (id, action, text) => ipcRenderer.invoke("instinct-do", String(id), String(action), text == null ? "" : String(text)),
