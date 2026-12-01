@@ -1319,6 +1319,36 @@ api.onInstinctNew?.((fresh) => {
   const turn = speakTurn;
   api.neoAloud?.(text).then((bytes) => { if (bytes && turn === speakTurn) playSpeech(bytes); }).catch(() => {});
 });
+// LoL, estilo "profesor" (main: lol.js). En la selección de campeón: las runas que recomienda Riot. Al empezar la partida: build y consejos
+// contra tu rival, en la isla y en voz alta (a pantalla completa no ves a Nimbo, así que te los dice).
+function showLol(lines) {
+  answer.classList.remove("wait");
+  answer.replaceChildren(el("div", "reply", lines.filter(Boolean).join("\n")));
+  answerBox.classList.remove("hidden");
+}
+api.onLol?.((s) => {
+  if (s?.phase === "select" && s.select?.champ) {
+    const { champ, pos, runes } = s.select;
+    const title = t("Runas que recomienda Riot para {0}", champ + (pos ? ` (${pos})` : ""));
+    if (!mini) { showLol([title, runes.length ? runes.join(" · ") : ""]); setState(state, title, { labelFor: 8000 }); }
+    return;
+  }
+  if (s?.phase !== "game" || !s.game) return;
+  const g = s.game, vs = g.rival ? t("{0} contra {1}", g.champ, g.rival) : g.champ;
+  if (s.advice) {
+    const a = s.advice;
+    if (!mini) {
+      showLol([vs, t("Build: {0}", a.build.join(" → ")), a.runes ? t("Runas: {0}", a.runes) : "", ...a.tips.map((x) => "• " + x)]);
+      setState(state, vs, { labelFor: 10000 });
+    }
+    stopSpeaking();
+    const turn = speakTurn;
+    api.lolAloud?.(`${vs}. ${a.say || a.tips[0] || ""}`).then((bytes) => { if (bytes && turn === speakTurn) playSpeech(bytes); }).catch(() => {});
+  } else if (s.error) {
+    if (!mini) setState(state, s.error === "login" ? t("No pude pedirle el consejo de LoL a Claude: abre una terminal, escribe claude y vuelve a iniciar sesión.")
+      : t("No pude armar el consejo de LoL para esta partida."), { labelFor: 12000 });
+  } else if (!mini) setState(state, t("Preparando consejos para {0}…", vs), { labelFor: 8000 });
+});
 const isToday = (iso) => String(iso).slice(0, 10) === new Date().toLocaleDateString("sv");
 const loadAgenda = () => api.agenda?.().then((a) => { agenda = Array.isArray(a) ? a : null; renderApps(); if (openApp === "agenda") renderAppView(); }).catch(() => {});
 setTimeout(loadAgenda, 6000);
