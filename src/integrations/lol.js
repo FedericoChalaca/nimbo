@@ -72,30 +72,66 @@ function matchup(d) {
 }
 
 const SCHEMA = JSON.stringify({
-  type: "object", additionalProperties: false, required: ["build", "runes", "tips", "say"],
+  type: "object", additionalProperties: false, required: ["build", "buildWhy", "runes", "runesWhy", "tips", "say"],
   properties: {
     build: { type: "array", items: { type: "string" }, minItems: 3, maxItems: 7 },
+    buildWhy: { type: "string" },
     runes: { type: "string" },
+    runesWhy: { type: "string" },
     tips: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4 },
     say: { type: "string" },
   },
 });
-const SYSTEM = "Eres un entrenador de League of Legends que habla español de Colombia, directo y breve. Te dan una partida que acaba de empezar: "
-  + "el campeón del jugador, su rol, su rival de línea y los dos equipos, más la lista de ítems terminados que existen en su parche. "
+const SYSTEM = "Eres un entrenador de League of Legends que habla español de Colombia, directo y breve. Te dan una partida (en selección de campeones o recién empezada): "
+  + "el campeón del jugador, su rol, su rival de línea si se sabe y los dos equipos, más la lista de ítems terminados y de runas que existen en su parche. "
   + "Devuelve: build = 5 o 6 ítems en orden de compra, SOLO con nombres exactos de esa lista (incluye unas botas), pensada contra ese rival y ese equipo; "
-  + "runes = runas en una línea (principal y secundaria); tips = 3 consejos concretos para la línea y la partida (máx. 18 palabras cada uno); "
+  + "buildWhy = por qué esa build contra ese equipo (máx. 30 palabras); "
+  + "runes = runas en una línea (principal y secundaria), SOLO con nombres de la lista de runas; runesWhy = por qué esas runas contra ese equipo (máx. 30 palabras); "
+  + "tips = 3 consejos concretos para la línea y la partida (máx. 18 palabras cada uno); "
   + "say = lo más importante en una o dos frases cortas para decirlo en voz alta (máx. 35 palabras, sin listas ni símbolos). "
   + "Solo información que el jugador ve en pantalla: nada de temporizadores ni de seguir cooldowns enemigos.";
 
-function buildUser(m, items) {
+// Recomendación de campeón en la selección: 3 de los que el jugador puede elegir, según los picks de los dos equipos
+const PICK_SCHEMA = JSON.stringify({
+  type: "object", additionalProperties: false, required: ["picks"],
+  properties: { picks: { type: "array", minItems: 1, maxItems: 3, items: { type: "object", additionalProperties: false, required: ["champ", "why"], properties: { champ: { type: "string" }, why: { type: "string" } } } } },
+});
+const PICK_SYSTEM = "Eres un entrenador de League of Legends que habla español de Colombia, directo y breve. El jugador está en selección de campeones. "
+  + "Te dan su rol, los campeones de su equipo, los del enemigo que ya se ven, los baneados y la lista de campeones que puede elegir. "
+  + "Recomienda 3 campeones de ESA lista (nombres exactos) para su rol, que contrarresten al equipo enemigo y combinen con el suyo, del mejor al peor. "
+  + "why = por qué, en máx. 25 palabras, nombrando contra quién o con quién combina.";
+
+function buildUser(m, items, runes = []) {
   return [
+    m.select ? "Fase: selección de campeones (la partida no ha empezado)." : "Fase: la partida acaba de empezar.",
     `Mi campeón: ${m.champ}${m.pos ? ` (${POS_ES[m.pos]})` : ""}.`,
     m.rival ? `Rival de línea: ${m.rival}.` : "Rival de línea: no se sabe.",
     `Mi equipo: ${m.allies.join(", ") || "?"}.`,
     `Equipo enemigo: ${m.enemies.join(", ") || "?"}.`,
     `Modo: ${m.mode || "?"}.`,
     `Ítems terminados de este parche: ${items.join(" · ")}.`,
+    runes.length ? `Runas de este parche: ${runes.join(" · ")}.` : "",
+  ].filter(Boolean).join("\n");
+}
+
+function buildPickUser(sel, pickable) {
+  return [
+    `Mi rol: ${POS_ES[sel.pos] ?? "no asignado"}.`,
+    `Mi equipo: ${sel.allies.join(", ") || "nadie ha elegido"}.`,
+    `Equipo enemigo: ${sel.enemies.join(", ") || "nadie ha elegido"}.`,
+    `Baneados: ${sel.bans.join(", ") || "ninguno"}.`,
+    `Campeones que puedo elegir: ${pickable.join(" · ")}.`,
   ].join("\n");
+}
+
+/** Solo campeones que de verdad puede elegir; textos acotados. null si no sirve. */
+function cleanPicks(out, pickable) {
+  const known = new Map(pickable.map((n) => [n.toLowerCase(), n]));
+  const picks = (Array.isArray(out?.picks) ? out.picks : [])
+    .map((p) => ({ champ: known.get(String(p?.champ ?? "").trim().toLowerCase()), why: String(p?.why ?? "").replace(/\s+/g, " ").trim().slice(0, 200) }))
+    .filter((p) => p.champ);
+  const uniq = picks.filter((p, i) => picks.findIndex((q) => q.champ === p.champ) === i).slice(0, 3);
+  return uniq.length ? uniq : null;
 }
 
 /** Valida lo que devolvió el modelo: solo ítems que existen, textos acotados. null si no sirve. */
@@ -106,7 +142,7 @@ function cleanAdvice(out, items) {
   const tips = (Array.isArray(out?.tips) ? out.tips : []).map((s) => str(s, 160)).filter(Boolean).slice(0, 4);
   const say = str(out?.say, 280);
   if (build.length < 3 && !tips.length) return null;
-  return { build: [...new Set(build)], runes: str(out?.runes, 160), tips, say };
+  return { build: [...new Set(build)], buildWhy: str(out?.buildWhy, 240), runes: str(out?.runes, 160), runesWhy: str(out?.runesWhy, 240), tips, say };
 }
 
 /**
@@ -117,40 +153,121 @@ function cleanAdvice(out, items) {
  */
 function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS, log = () => {}, model = () => "sonnet" }) {
   let timer = null, busy = false;
-  let lastPhase = "", selKey = "", gameKey = "", advising = false;
+  let lastPhase = "", gameKey = "", advising = false;
   const tries = new Map(); // partida → reintentos de la consulta
-  let champs = null, items = null; // del cliente: id → nombre de campeón; nombres de ítems terminados
+  let champs = null, items = null, perks = null; // del cliente: id → nombre de campeón; ítems terminados; runas
+  const riotRunes = new Map(); // campeón|rol → runas que recomienda el cliente
+  let sel = null, selKey = "", lastC = null; // la selección de campeones en curso
   const lcu = () => {
     // El más reciente: puede haber dos instalaciones (C: y D:) con el mismo lockfile
     const found = dirs.map((d) => { try { const f = path.join(d, "lockfile"); return { t: fs.statSync(f).mtimeMs, v: parseLockfile(fs.readFileSync(f, "utf8")) }; } catch { return null; } })
       .filter((x) => x?.v).sort((a, b) => b.t - a.t)[0];
     return found?.v ?? null;
   };
-  async function champName(c, id) {
-    if (!champs) { const r = await get(c.port, "/lol-game-data/assets/v1/champion-summary.json", c.pass); if (Array.isArray(r.body)) champs = new Map(r.body.map((x) => [x.id, x.name])); }
-    return champs?.get(id) ?? "";
+  async function champMap(c) {
+    if (!champs) { const r = await get(c.port, "/lol-game-data/assets/v1/champion-summary.json", c.pass); if (Array.isArray(r.body)) champs = new Map(r.body.filter((x) => x.id > 0).map((x) => [x.id, x.name])); }
+    return champs ?? new Map();
   }
   async function itemList(c) {
     if (!items?.length) { const r = await get(c.port, "/lol-game-data/assets/v1/items.json", c.pass); items = finishedItems(r.body); }
     return items;
   }
+  async function perkList(c) {
+    if (!perks?.length) {
+      const r = await get(c.port, "/lol-perks/v1/perks", c.pass);
+      perks = Array.isArray(r.body) ? [...new Set(r.body.filter((x) => x.id >= 8000 && x.id < 10000 && x.name).map((x) => String(x.name).replace(/<[^>]*>/g, "").trim()))] : [];
+    }
+    return perks;
+  }
+  /** Pregunta a Claude con un esquema JSON. → { out, kind (login | claude | vacio), cost } */
+  async function askJson(schema, system, input) {
+    const args = ["-p", "--output-format", "json", "--json-schema", schema, "--model", model() || "sonnet", "--system-prompt", system,
+      "--tools", "", "--strict-mcp-config", "--setting-sources", "project", "--no-session-persistence", "--effort", "low", "--max-budget-usd", "0.10"];
+    const res = await ask({ args, input });
+    let out = res?.structured_output;
+    if (!out && res?.result) { try { out = JSON.parse(res.result); } catch {} }
+    // claude.exe responde "is_error" con el texto del problema (p. ej. la sesión de Claude Code venció: hay que volver a entrar)
+    const why = String(res?.error ?? (res?.is_error ? res?.result : "") ?? "");
+    return { out, kind: /authenticat|401|log ?in|expired/i.test(why) ? "login" : why ? "claude" : "vacio", cost: res?.total_cost_usd ? ` (${res.total_cost_usd.toFixed(3)} USD)` : "" };
+  }
+  const emitSel = () => { if (sel) onState({ phase: "select", select: { ...sel } }); };
+
   async function champSelect(c) {
+    lastC = c;
     const s = (await get(c.port, "/lol-champ-select/v1/session", c.pass)).body;
     const me = s?.myTeam?.find((p) => p.cellId === s.localPlayerCellId);
-    const id = me?.championId || me?.championPickIntent || 0;
-    if (!id) return;
+    if (!me) return;
+    const names = await champMap(c);
+    const name = (id) => names.get(id) ?? "";
+    const id = me.championId || me.championPickIntent || 0;
     const pos = POS[String(me.assignedPosition ?? "").toUpperCase()] ?? "";
-    const key = `${id}|${pos}`;
+    const actions = (s.actions ?? []).flat();
+    const locked = actions.some((a) => a.actorCellId === me.cellId && a.type === "pick" && a.completed && a.championId);
+    const allies = (s.myTeam ?? []).filter((p) => p !== me).map((p) => {
+      const n = name(p.championId || p.championPickIntent);
+      const ps = POS_ES[POS[String(p.assignedPosition ?? "").toUpperCase()]];
+      return n ? n + (ps ? ` (${ps})` : "") : "";
+    }).filter(Boolean);
+    const enemies = (s.theirTeam ?? []).map((p) => name(p.championId)).filter(Boolean);
+    const bans = [...new Set(actions.filter((a) => a.type === "ban" && a.completed && a.championId).map((a) => name(a.championId)).filter(Boolean))];
+    const champ = name(id);
+    const key = JSON.stringify([champ, pos, allies, enemies, bans, locked]);
     if (key === selKey) return;
     selKey = key;
-    const champ = await champName(c, id);
-    const pages = (await get(c.port, `/lol-perks/v1/recommended-pages/champion/${id}/position/${pos || "none"}/map/11`, c.pass)).body;
-    const page = Array.isArray(pages) ? pages[0] : null;
-    const runes = page ? [page.keystone?.name, ...(page.perks ?? []).map((p) => p.name)].filter(Boolean).map((n) => String(n).replace(/<[^>]*>/g, "")) : [];
-    const uniq = [...new Set(runes)].slice(0, 6);
-    log(`selección ${champ} (${POS_ES[pos] ?? "?"}) → ${uniq.length} runas`);
-    onState({ phase: "select", select: { champ, pos: POS_ES[pos] ?? "", runes: uniq } });
+    // Otro campeón: la build anterior ya no sirve
+    if (sel && sel.champ !== champ) { sel.advice = null; sel.buildFor = ""; }
+    let runes = [];
+    if (id) {
+      const rk = `${id}|${pos}`;
+      if (!riotRunes.has(rk)) {
+        const pages = (await get(c.port, `/lol-perks/v1/recommended-pages/champion/${id}/position/${pos || "none"}/map/11`, c.pass)).body;
+        const page = Array.isArray(pages) ? pages[0] : null;
+        const list = page ? [page.keystone?.name, ...(page.perks ?? []).map((p) => p.name)].filter(Boolean).map((n) => String(n).replace(/<[^>]*>/g, "")) : [];
+        riotRunes.set(rk, [...new Set(list)].slice(0, 6));
+        log(`selección ${champ} (${POS_ES[pos] ?? "?"}) → ${riotRunes.get(rk).length} runas`);
+      }
+      runes = riotRunes.get(rk);
+    }
+    sel = { picks: null, suggesting: false, advice: null, building: false, buildFor: "", error: "", ...sel, champ, pos: POS_ES[pos] ?? "", rawPos: pos, runes, allies, enemies, bans, locked };
+    emitSel();
+    // Al fijar tu campeón: la build y las runas para este equipo (una vez por campeón)
+    if (locked && champ && sel.buildFor !== champ) buildNow().catch((e) => log("error: " + String(e?.message ?? e).slice(0, 120)));
   }
+
+  /** Build, runas y su porqué para el campeón de la selección (al fijarlo, o con el botón). */
+  async function buildNow() {
+    const c = lastC;
+    if (!sel?.champ || sel.building || !c) return;
+    const champ = sel.champ;
+    sel.building = true; sel.buildFor = champ; sel.error = ""; emitSel();
+    try {
+      const list = await itemList(c);
+      const m = { select: true, champ, pos: sel.rawPos, rival: "", allies: sel.allies, enemies: sel.enemies, mode: "" };
+      const { out, kind, cost } = await askJson(SCHEMA, SYSTEM, buildUser(m, list, await perkList(c)));
+      const advice = cleanAdvice(out, list);
+      log(`selección: build para ${champ} → ${advice ? "lista" : "sin build (" + kind + ")"}${cost}`);
+      if (sel?.champ === champ) { sel.advice = advice; sel.error = advice ? "" : kind; if (!advice) sel.buildFor = ""; }
+    } finally { if (sel) { sel.building = false; emitSel(); } }
+  }
+
+  /** Qué campeón sacar según los picks de los dos equipos (con el botón). */
+  async function suggest() {
+    const c = lastC;
+    if (!sel || sel.suggesting || !c) return;
+    sel.suggesting = true; sel.error = ""; emitSel();
+    try {
+      const names = await champMap(c);
+      const ids = (await get(c.port, "/lol-champ-select/v1/pickable-champion-ids", c.pass)).body;
+      const taken = new Set([...sel.enemies, ...sel.bans, ...sel.allies.map((a) => a.replace(/ \(.*\)$/, ""))]);
+      const pickable = (Array.isArray(ids) && ids.length ? ids.map((i) => names.get(i)) : [...names.values()])
+        .filter((n) => n && !taken.has(n)).sort((a, b) => a.localeCompare(b, "es"));
+      const { out, kind, cost } = await askJson(PICK_SCHEMA, PICK_SYSTEM, buildPickUser({ ...sel, pos: sel.rawPos }, pickable));
+      const picks = cleanPicks(out, pickable);
+      log(`selección: recomendar campeón → ${picks ? picks.map((p) => p.champ).join(", ") : "nada (" + kind + ")"}${cost}`);
+      if (sel) { sel.picks = picks; sel.error = picks ? "" : kind; }
+    } finally { if (sel) { sel.suggesting = false; emitSel(); } }
+  }
+
   async function inGame(c) {
     const r = await get(2999, "/liveclientdata/allgamedata", null, 3000);
     const m = r.code === 200 ? matchup(r.body) : null;
@@ -164,16 +281,10 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     if (!list.length) return onState({ phase: "game", game: m, error: "sin-items" });
     advising = true;
     try {
-      const args = ["-p", "--output-format", "json", "--json-schema", SCHEMA, "--model", model() || "sonnet", "--system-prompt", SYSTEM,
-        "--tools", "", "--strict-mcp-config", "--setting-sources", "project", "--no-session-persistence", "--effort", "low", "--max-budget-usd", "0.10"];
-      const res = await ask({ args, input: buildUser(m, list) });
-      let out = res?.structured_output;
-      if (!out && res?.result) { try { out = JSON.parse(res.result); } catch {} }
+      const { out, kind, cost } = await askJson(SCHEMA, SYSTEM, buildUser(m, list, c ? await perkList(c) : []));
       const advice = cleanAdvice(out, list);
-      // claude.exe responde "is_error" con el texto del problema (p. ej. la sesión de Claude Code venció: hay que volver a entrar)
-      const why = String(res?.error ?? (res?.is_error ? res?.result : "") ?? "");
-      const error = advice ? "" : /authenticat|401|log ?in|expired/i.test(why) ? "login" : why ? "claude" : "vacio";
-      log(`partida ${m.champ} vs ${m.rival || "?"} → ${advice ? "consejo listo" : "sin consejo (" + error + ")"}${res?.total_cost_usd ? ` (${res.total_cost_usd.toFixed(3)} USD)` : ""}`);
+      const error = advice ? "" : kind;
+      log(`partida ${m.champ} vs ${m.rival || "?"} → ${advice ? "consejo listo" : "sin consejo (" + error + ")"}${cost}`);
       onState(advice ? { phase: "game", game: m, advice } : { phase: "game", game: m, error });
       // Si falló, se reintenta en 1 min (p. ej. ya volviste a iniciar sesión), hasta 3 veces por partida
       if (!advice && (tries.get(key) ?? 0) < 2) { tries.set(key, (tries.get(key) ?? 0) + 1); setTimeout(() => { if (gameKey === key) gameKey = ""; }, 60_000); }
@@ -188,7 +299,7 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
       const p = typeof phase === "string" ? phase : "";
       if (p !== lastPhase) {
         lastPhase = p;
-        if (p !== "ChampSelect") selKey = "";
+        if (p !== "ChampSelect") { sel = null; selKey = ""; }
         if (p === "ChampSelect") onState({ phase: "select", select: null }); // la ventana de LoL aparece apenas entras
         if (!["ChampSelect", "InProgress", "GameStart"].includes(p)) onState({ phase: p ? "client" : "off" });
       }
@@ -197,14 +308,17 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     } catch (e) { log("error: " + String(e?.message ?? e).slice(0, 120)); }
     finally { busy = false; }
   }
+  const safe = (fn) => () => fn().catch((e) => log("error: " + String(e?.message ?? e).slice(0, 120)));
   return {
     start() { if (!timer) { timer = setInterval(tick, 4000); tick(); } },
     stop() { clearInterval(timer); timer = null; },
     tick,
+    suggest: safe(suggest), // botón «¿Qué campeón saco?»
+    build: safe(buildNow), // botón «Build y runas» (también sale sola al fijar el campeón)
   };
 }
 
-module.exports = { createLol, parseLockfile, finishedItems, matchup, cleanAdvice, buildUser, POS_ES };
+module.exports = { createLol, parseLockfile, finishedItems, matchup, cleanAdvice, cleanPicks, buildUser, POS_ES };
 
 // Autoprueba (sin red): `node src/integrations/lol.js`
 if (require.main === module) {
@@ -242,5 +356,9 @@ if (require.main === module) {
   assert.deepStrictEqual(a.build, ["Filo infinito", "Grebas de berserker"]);
   assert.deepStrictEqual(a.tips, ["Juega por nivel 2"]);
   assert.strictEqual(cleanAdvice({ build: [], tips: [] }, its), null);
+  // Solo campeones que se pueden elegir, sin repetir
+  assert.deepStrictEqual(cleanPicks({ picks: [{ champ: "jinx", why: "Escala" }, { champ: "Campeón inventado", why: "x" }, { champ: "Jinx", why: "otra vez" }] }, ["Jinx", "Ezreal"]), [{ champ: "Jinx", why: "Escala" }]);
+  assert.strictEqual(cleanPicks({ picks: [] }, ["Jinx"]), null);
+  assert.ok(buildUser({ ...m, select: true }, its, ["Ritmo letal"]).includes("Runas de este parche: Ritmo letal."));
   console.log("lol.js ok");
 }

@@ -25,6 +25,12 @@
   .wait::after { content: " …"; animation: dots 1.2s steps(3) infinite; }
   @keyframes dots { 50% { opacity: .3; } }
   .err { color: #ffc9a8; }
+  .why { color: #c9d3f2; font-size: 12px; font-style: italic; margin: 4px 0 0; }
+  p { margin: 2px 0; }
+  .act { display: block; width: 100%; margin: 8px 0 2px; padding: 7px 10px; border: 1px solid rgba(160, 180, 255, 0.35); border-radius: 10px;
+    background: rgba(110, 130, 255, 0.22); color: #eef2ff; font: inherit; font-weight: 600; cursor: pointer; text-align: left; }
+  .act:hover:not(:disabled) { background: rgba(110, 130, 255, 0.36); }
+  .act:disabled { cursor: default; opacity: .8; }
 </style>
 </head>
 <body>

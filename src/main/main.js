@@ -1085,8 +1085,17 @@ const lol = createLol({
   ask: ({ args, input }) => { fs.mkdirSync(LOL_DIR, { recursive: true }); return runClaude(args, { cwd: LOL_DIR, input, env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }, timeoutMs: 120_000 }); },
   enabled: () => prefs.lolTips !== false,
   log: (l) => bootLog("lol: " + l),
-  onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send("lol", s); lolWin.update(s); },
+  onState: (s) => {
+    // A la isla, la selección solo cuando cambia tu campeón (la ventana de LoL recibe todo)
+    const islandKey = s?.phase === "select" ? `${s.select?.champ}|${s.select?.pos}` : "";
+    if (win && !win.isDestroyed() && (s?.phase !== "select" || islandKey !== lolIslandKey)) win.webContents.send("lol", s);
+    lolIslandKey = islandKey;
+    lolWin.update(s);
+  },
 });
+let lolIslandKey = "";
+ipcMain.on("lol-suggest", () => lol.suggest());
+ipcMain.on("lol-build", () => lol.build());
 // Ventana aparte (nube translúcida) desde la selección de campeones hasta que termina la partida
 const lolWin = createLolWindow({
   page: () => `nimbo://lol/src/renderer/lol.html?lang=${lang()}`,

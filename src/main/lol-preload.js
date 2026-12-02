@@ -4,4 +4,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("lol", {
   onState: (fn) => ipcRenderer.on("lol", (_e, s) => fn(s)),
   close: () => ipcRenderer.send("lol-close"),
+  suggest: () => ipcRenderer.send("lol-suggest"), // ¿qué campeón saco?
+  build: () => ipcRenderer.send("lol-build"), // build y runas para el campeón de la selección
 });
