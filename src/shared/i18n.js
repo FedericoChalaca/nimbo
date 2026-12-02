@@ -762,6 +762,16 @@ const NIMBO_EN = {
   "Runas: {0}": "Runes: {0}",
   "No pude pedirle el consejo de LoL a Claude: abre una terminal, escribe claude y vuelve a iniciar sesión.": "I couldn't get the LoL tips from Claude: open a terminal, type claude and sign in again.",
   "No pude armar el consejo de LoL para esta partida.": "I couldn't put together LoL tips for this game.",
+  "Cerrar hasta la próxima partida": "Close until the next game",
+  "Selección de campeones": "Champion select",
+  "Elige tu campeón y te muestro las runas que recomienda Riot.": "Pick your champion and I'll show the runes Riot recommends.",
+  "Runas que recomienda Riot": "Runes Riot recommends",
+  "Riot no tiene runas recomendadas para este campeón.": "Riot has no recommended runes for this champion.",
+  "Cuando empiece la partida te doy la build contra tu rival.": "When the game starts I'll give you the build against your lane opponent.",
+  "Build": "Build",
+  "Runas": "Runes",
+  "Consejos": "Tips",
+  "Pidiéndole la build a Claude (unos 30 segundos)": "Asking Claude for the build (about 30 seconds)",
   "Preparando consejos para {0}…": "Preparing tips for {0}…",
   "Leer en voz alta lo que te deja {0}": "Read aloud what {0} leaves you",
   "{0} te dejó un mensaje: {1}": "{0} left you a message: {1}",
@@ -792,7 +802,7 @@ if (typeof module !== "undefined" && require.main === module) {
   const fs = require("fs");
   const path = require("path");
   const missing = [];
-  for (const file of ["src/renderer/app.js", "src/renderer/voice.js", "src/renderer/village.js", "src/renderer/options-page.js", "src/main/alerts.js", "src/renderer/index.html", "src/main/main.js", "src/renderer/voice.js", "src/main/orchestrator.js", "src/main/plan.js"]) {
+  for (const file of ["src/renderer/app.js", "src/renderer/voice.js", "src/renderer/village.js", "src/renderer/lol-page.js", "src/renderer/options-page.js", "src/main/alerts.js", "src/renderer/index.html", "src/main/main.js", "src/renderer/voice.js", "src/main/orchestrator.js", "src/main/plan.js"]) {
     const code = fs.readFileSync(path.join(__dirname, "..", "..", file), "utf8");
     // t("clave"…  y también  t(cond ? "clave uno" : "clave dos"…
     for (const m of code.matchAll(/\bt\((?:[^"()]*\? )?"((?:\\.|[^"\\])*)"(?: : "((?:\\.|[^"\\])*)")?/g)) {

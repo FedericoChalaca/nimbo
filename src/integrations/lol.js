@@ -148,6 +148,7 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     const page = Array.isArray(pages) ? pages[0] : null;
     const runes = page ? [page.keystone?.name, ...(page.perks ?? []).map((p) => p.name)].filter(Boolean).map((n) => String(n).replace(/<[^>]*>/g, "")) : [];
     const uniq = [...new Set(runes)].slice(0, 6);
+    log(`selección ${champ} (${POS_ES[pos] ?? "?"}) → ${uniq.length} runas`);
     onState({ phase: "select", select: { champ, pos: POS_ES[pos] ?? "", runes: uniq } });
   }
   async function inGame(c) {
@@ -188,6 +189,7 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
       if (p !== lastPhase) {
         lastPhase = p;
         if (p !== "ChampSelect") selKey = "";
+        if (p === "ChampSelect") onState({ phase: "select", select: null }); // la ventana de LoL aparece apenas entras
         if (!["ChampSelect", "InProgress", "GameStart"].includes(p)) onState({ phase: p ? "client" : "off" });
       }
       if (p === "ChampSelect") await champSelect(c);

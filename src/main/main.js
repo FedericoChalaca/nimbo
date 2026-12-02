@@ -13,6 +13,7 @@ const http = require("http");
 const path = require("path");
 const { createOrchestrator, sessionTitle, sessionContext, claudeFound, listSessions, runClaude } = require("./orchestrator");
 const { createLol } = require("../integrations/lol");
+const { createLolWindow } = require("./lol-window");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
@@ -1084,8 +1085,15 @@ const lol = createLol({
   ask: ({ args, input }) => { fs.mkdirSync(LOL_DIR, { recursive: true }); return runClaude(args, { cwd: LOL_DIR, input, env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }, timeoutMs: 120_000 }); },
   enabled: () => prefs.lolTips !== false,
   log: (l) => bootLog("lol: " + l),
-  onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send("lol", s); },
+  onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send("lol", s); lolWin.update(s); },
 });
+// Ventana aparte (nube translúcida) desde la selección de campeones hasta que termina la partida
+const lolWin = createLolWindow({
+  page: () => `nimbo://lol/src/renderer/lol.html?lang=${lang()}`,
+  getBounds: () => prefs.lolWin,
+  saveBounds: (b) => { prefs.lolWin = b; savePrefs(); },
+});
+ipcMain.on("lol-close", () => lolWin.close());
 app.whenReady().then(() => { if (process.platform === "win32") lol.start(); });
 ipcMain.handle("say-phrase", async (_e, kind) => {
   if (prefs.cueVoice === false || process.platform !== "win32") return null;
