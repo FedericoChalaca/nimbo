@@ -16,8 +16,22 @@
 
   /** Build, runas y su porqué (selección y partida) */
   function advice(a, out) {
-    out.push(el("h2", "", t("Build")), list("ol", a.build));
+    out.push(el("h2", "", t("Build")));
+    // Cada ítem con su foto (la manda el cliente de LoL) y su número en el orden de compra
+    const grid = el("div", "items");
+    a.build.forEach((n, i) => {
+      const card = el("div", "item");
+      card.title = n;
+      const pic = el("div", "pic");
+      const src = a.icons?.[n];
+      if (src) { const img = el("img"); img.src = src; img.alt = ""; pic.append(img); }
+      pic.append(el("span", "num", String(i + 1)));
+      card.append(pic, el("span", "name", n));
+      grid.append(card);
+    });
+    out.push(grid);
     if (a.buildWhy) out.push(el("p", "why", a.buildWhy));
+    if (a.swaps?.length) out.push(el("h2", "", t("Si la partida cambia")), list("ul", a.swaps));
     if (a.runes) out.push(el("h2", "", t("Runas")), el("p", "", a.runes));
     if (a.runesWhy) out.push(el("p", "why", a.runesWhy));
     if (a.tips?.length) out.push(el("h2", "", t("Consejos")), list("ul", a.tips));

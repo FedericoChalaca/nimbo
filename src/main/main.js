@@ -35,7 +35,7 @@ const { extraBinDirs, findInPath, ollamaLocations, userDataDir } = require("./pl
 const { createAlerts } = require("./alerts");
 const { createMail, threadUrl } = require("../integrations/mail");
 const { createAi, pullModel, RECOMMENDED, KEYED, KEY_FORMAT } = require("../integrations/ai");
-const { createClaudeApi, HAIKU } = require("../integrations/claude-api");
+const { createClaudeApi, HAIKU, SONNET } = require("../integrations/claude-api");
 const updates = require("./updates");
 const { foreground, isWatching } = require("./foreground");
 const { cleanDelegates, imageFileName, insideDir } = require("./delegate");
@@ -1082,7 +1082,16 @@ ipcMain.handle("lol-aloud", (_e, text) => (prefs.lolTips === false ? null : loca
 // --- League of Legends, estilo "profesor" (lol.js): solo las APIs locales oficiales de Riot; una consulta a Claude por partida ---
 const LOL_DIR = path.join(require("os").tmpdir(), "nimbo-lol");
 const lol = createLol({
-  ask: ({ args, input }) => { fs.mkdirSync(LOL_DIR, { recursive: true }); return runClaude(args, { cwd: LOL_DIR, input, env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }, timeoutMs: 120_000 }); },
+  ask: async ({ args, input, schema, system }) => {
+    // Con tu clave de la API de Claude va directo (unos segundos más rápido: no arranca claude.exe); si falla o no hay clave, por `claude -p`
+    if (aiLoad().anthropic) {
+      const r = await claudeApi.structured({ model: SONNET, system, messages: [{ role: "user", content: input }], schema: JSON.parse(schema), maxTokens: 2500 });
+      if (!r.error) return { structured_output: r.data };
+      bootLog("lol: la API de Claude falló (" + r.error + "), voy por claude -p");
+    }
+    fs.mkdirSync(LOL_DIR, { recursive: true });
+    return runClaude(args, { cwd: LOL_DIR, input, env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }, timeoutMs: 120_000 });
+  },
   enabled: () => prefs.lolTips !== false,
   log: (l) => bootLog("lol: " + l),
   onState: (s) => {

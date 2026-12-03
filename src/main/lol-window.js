@@ -6,7 +6,7 @@ const path = require("path");
 
 function createLolWindow({ page, getBounds, saveBounds }) {
   let win = null, last = null, closed = false;
-  const W = 340, H = 420;
+  const W = 340, H = 540;
 
   function place() {
     const saved = getBounds();

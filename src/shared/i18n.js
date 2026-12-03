@@ -777,6 +777,7 @@ const NIMBO_EN = {
   "Pensando qué campeón te sirve": "Thinking about which champion fits",
   "¿Qué campeón saco?": "Which champion should I pick?",
   "Te recomiendo": "I recommend",
+  "Si la partida cambia": "If the game changes",
   "Armando la build y las runas": "Putting together the build and runes",
   "Build y runas para {0}": "Build and runes for {0}",
   "Preparando consejos para {0}…": "Preparing tips for {0}…",
