@@ -444,6 +444,10 @@ function setDock(d) {
 }
 // ¿Cerca de qué borde está el cursor? (70 px; "" = lejos de todos: flotando)
 function snapEdge(p) {
+  // Como barra de tareas, la franja de abajo es de la barra de Nimbo: soltarlo ahí (también en las esquinas) lo deja dentro de ella.
+  // (0.9.57: en la esquina ganaba el borde lateral, Nimbo quedaba «a la izquierda» y la barra desaparecía.)
+  const full = screen.getDisplayNearestPoint(p).bounds;
+  if (process.platform === "win32" && prefs.taskbarMode === true && full.y + full.height - p.y < 70) return "bottom";
   const a = screen.getDisplayNearestPoint(p).workArea;
   const near = [["top", p.y - a.y], ["bottom", a.y + a.height - p.y], ["left", p.x - a.x], ["right", a.x + a.width - p.x]].filter(([, dist]) => dist < 70).sort((x, y) => x[1] - y[1]);
   return near[0]?.[0] ?? "";
@@ -2119,6 +2123,11 @@ app.setAppUserModelId("Nimbo");
 app.whenReady().then(() => {
   if (process.platform === "darwin") app.dock?.hide(); // una app de la barra superior: sin icono en el Dock
   serveAppFiles();
+  // Quien quedó pegado a la esquina de abajo de un lado en modo barra (ver snapEdge) pasa a esa esquina de la barra
+  if (process.platform === "win32" && prefs.taskbarMode === true && ["left", "right"].includes(prefs.dock?.edge) && prefs.dock.pos >= 0.97) {
+    prefs.dock = { edge: "bottom", display: prefs.dock.display, pos: prefs.dock.edge === "left" ? 0 : 1 };
+    savePrefs();
+  }
   createWindow();
   createTray();
   taskbar.sync(); // la barra de Nimbo, si toca
