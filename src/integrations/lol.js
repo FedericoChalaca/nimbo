@@ -61,20 +61,24 @@ function itemInfo(items) {
   items
     .filter((i) => i && typeof i.name === "string" && i.name.trim() && Number(i.id) < 10000 && i.inStore !== false && !i.requiredChampion && !i.requiredAlly
       && (((i.to ?? []).length === 0 && Number(i.priceTotal) >= 2200) || ((i.categories ?? []).includes("Boots") && Number(i.priceTotal) >= 900)))
-    .map((i) => [plain(i.name), { desc: plain(i.description).slice(0, 130), icon: typeof i.iconPath === "string" ? i.iconPath : "", price: Number(i.priceTotal) || 0 }])
+    .map((i) => [plain(i.name), { desc: plain(i.description).slice(0, 130), icon: typeof i.iconPath === "string" ? i.iconPath : "", price: Number(i.priceTotal) || 0, id: Number(i.id) }])
     .sort((a, b) => a[0].localeCompare(b[0], "es"))
     .forEach(([n, v]) => { if (!out.has(n)) out.set(n, v); });
   return out;
 }
 
 /** De allgamedata: tú, tu rival de línea (misma posición en el otro equipo) y los dos equipos. null si falta algo. */
-function matchup(d) {
+function findMe(d) {
   const all = Array.isArray(d?.allPlayers) ? d.allPlayers : [];
   const me = d?.activePlayer;
   const myName = me?.riotId ?? me?.riotIdGameName ?? me?.summonerName;
   const mine = all.find((p) => (p.riotId ?? p.riotIdGameName ?? p.summonerName) === myName)
     ?? all.find((p) => p.riotIdGameName && p.riotIdGameName === me?.riotIdGameName);
-  if (!mine?.championName) return null;
+  return { all, mine: mine?.championName ? mine : null };
+}
+function matchup(d) {
+  const { all, mine } = findMe(d);
+  if (!mine) return null;
   const pos = POS[String(mine.position ?? "").toUpperCase()] ?? "";
   const enemies = all.filter((p) => p.team !== mine.team);
   const allies = all.filter((p) => p.team === mine.team && p !== mine);
@@ -84,6 +88,93 @@ function matchup(d) {
     allies: allies.map((p) => p.championName), enemies: enemies.map((p) => p.championName),
     mode: String(d?.gameData?.gameMode ?? ""),
   };
+}
+
+/**
+ * Cómo va la partida, SOLO con lo que muestra el marcador (Tab): K/D/A, nivel, súbditos e ítems de cada uno. El «oro» es el valor de sus ítems.
+ * idNames: Map id de ítem terminado → nombre. → { time (s), me, myGold, allies, enemies } o null
+ */
+function snapshot(d, idNames = new Map()) {
+  const { all, mine } = findMe(d);
+  if (!mine) return null;
+  const n = (v) => Math.max(0, Math.floor(Number(v) || 0));
+  const row = (p) => {
+    const sc = p.scores ?? {}, its = Array.isArray(p.items) ? p.items : [];
+    return { champ: String(p.championName ?? ""), k: n(sc.kills), d: n(sc.deaths), a: n(sc.assists), cs: n(sc.creepScore), level: n(p.level),
+      gold: its.reduce((t, i) => t + n(i.price) * Math.max(1, n(i.count)), 0), items: [...new Set(its.map((i) => idNames.get(Number(i.itemID))).filter(Boolean))] };
+  };
+  return {
+    time: n(d?.gameData?.gameTime), me: row(mine), myGold: n(d?.activePlayer?.currentGold),
+    allies: all.filter((p) => p.team === mine.team && p !== mine).map(row), enemies: all.filter((p) => p.team !== mine.team).map(row),
+  };
+}
+const teamGold = (s) => ({ mine: s.me.gold + s.allies.reduce((t, p) => t + p.gold, 0), theirs: s.enemies.reduce((t, p) => t + p.gold, 0) });
+/** Lo que, si cambia, amerita otra recomendación: el enemigo que va más fuerte, quién lleva la ventaja de oro y cuántos ítems terminaste. */
+function threatKey(s) {
+  const top = [...s.enemies].sort((a, b) => (b.gold + 300 * b.k) - (a.gold + 300 * a.k))[0];
+  const avg = s.enemies.length ? s.enemies.reduce((t, p) => t + p.gold, 0) / s.enemies.length : 0;
+  const fed = top && ((top.k >= 4 && top.k - top.d >= 3) || top.gold - avg >= 1500) ? top.champ : "";
+  const g = teamGold(s), diff = g.mine - g.theirs;
+  return `${fed}|${diff > 2500 ? "ganando" : diff < -2500 ? "perdiendo" : "parejo"}|${s.me.items.length}`;
+}
+
+// Durante la partida: opciones para el PRÓXIMO ítem (varias, el jugador decide: así lo pide la política de Riot para apps de terceros)
+const UPDATE_SCHEMA = JSON.stringify({
+  type: "object", additionalProperties: false, required: ["situation", "options", "say"],
+  properties: {
+    situation: { type: "string" },
+    options: { type: "array", minItems: 2, maxItems: 3, items: { type: "object", additionalProperties: false, required: ["item", "why"], properties: { item: { type: "string" }, why: { type: "string" } } } },
+    say: { type: "string" },
+  },
+});
+const UPDATE_SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que habla español de Colombia, directo y breve. La partida va en curso. "
+  + "Te dan el marcador (lo mismo que el jugador ve con Tab): asesinatos, muertes, asistencias, nivel, súbditos e ítems de cada campeón, con el oro gastado en ítems, "
+  + "y la build que el jugador tenía planeada. Abajo están los ítems terminados de ESTE parche con lo que hace cada uno: confía en esa lista y no en parches viejos. "
+  + "Mira quién va más fuerte en el equipo enemigo (asesinatos y oro), qué daño hace y qué está comprando, y si el equipo del jugador va ganando o perdiendo. "
+  + "Devuelve: situation = cómo va la partida y cuál es la amenaza principal (máx. 25 palabras); "
+  + "options = 2 o 3 opciones para el PRÓXIMO ítem a comprar, la mejor primero, con nombres exactos de la lista y que el jugador NO tenga ya; "
+  + "why de cada una = cuándo conviene esa opción (máx. 20 palabras, nombra al enemigo que la justifica); "
+  + "say = una frase corta para decir en voz alta (máx. 25 palabras, sin listas ni símbolos). "
+  + "Tú das opciones y razones; el jugador decide. Nada de temporizadores ni de seguir cooldowns enemigos.";
+
+function buildUpdateUser(m, s, plan = []) {
+  const line = (p) => `${p.champ} ${p.k}/${p.d}/${p.a}, nivel ${p.level}, ${p.cs} súbditos, ${p.gold} de oro en ítems${p.items.length ? ` (${p.items.join(", ")})` : ""}`;
+  const g = teamGold(s);
+  return [
+    `Minuto ${Math.floor(s.time / 60)}.`,
+    `Yo: ${line(s.me)}${m.pos ? `, rol ${POS_ES[m.pos]}` : ""}. Oro disponible: ${s.myGold}.`,
+    `Ya tengo: ${s.me.items.join(", ") || "ningún ítem terminado"}.`,
+    "Mi equipo:", ...s.allies.map((p) => "- " + line(p)),
+    "Equipo enemigo:", ...s.enemies.map((p) => "- " + line(p)),
+    `Oro en ítems: mi equipo ${g.mine}, el enemigo ${g.theirs} (diferencia ${g.mine - g.theirs}).`,
+    plan.length ? `Build planeada: ${plan.join(" > ")}.` : "",
+  ].filter(Boolean).join("\n");
+}
+
+/** Solo ítems que existen y que no tengas ya; textos acotados. null si no quedan al menos 2 opciones. */
+function cleanUpdate(out, items, owned = []) {
+  const str = (v, n) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+  const known = new Map(items.map((n) => [n.toLowerCase(), n]));
+  const have = new Set(owned);
+  const opts = (Array.isArray(out?.options) ? out.options : []).map((o) => ({ item: known.get(str(o?.item, 60).toLowerCase()), why: str(o?.why, 180) })).filter((o) => o.item && !have.has(o.item));
+  const uniq = opts.filter((o, i) => opts.findIndex((q) => q.item === o.item) === i).slice(0, 3);
+  return uniq.length >= 2 ? { situation: str(out?.situation, 220), options: uniq, say: str(out?.say, 220) } : null;
+}
+
+/**
+ * ¿Cuándo te toca elegir? actions = los turnos de la selección (grupos de acciones). → "now" (te toca), "soon" (faltan uno o dos turnos:
+ * el análisis tarda ~40 s y cada turno dura ~30) o "" (falta más, ya elegiste o no hay turnos).
+ */
+function pickTurn(actions, myCell) {
+  const groups = Array.isArray(actions) ? actions.filter(Array.isArray) : [];
+  const mine = groups.findIndex((g) => g.some((a) => a.actorCellId === myCell && a.type === "pick" && !a.completed));
+  if (mine < 0) return "";
+  if (groups[mine].some((a) => a.actorCellId === myCell && a.type === "pick" && a.isInProgress)) return "now";
+  const cur = groups.findIndex((g) => g.some((a) => a.isInProgress));
+  if (cur < 0) return "";
+  // Los turnos ya completos entre el actual y el tuyo no cuentan (el cliente a veces deja huecos)
+  const pending = groups.map((g, i) => i).filter((i) => i > cur && groups[i].some((a) => !a.completed));
+  return cur === mine ? "now" : pending.slice(0, 2).includes(mine) ? "soon" : "";
 }
 
 const SCHEMA = JSON.stringify({
@@ -113,13 +204,16 @@ const SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que 
 
 // Recomendación de campeón en la selección: 3 de los que el jugador puede elegir, según los picks de los dos equipos
 const PICK_SCHEMA = JSON.stringify({
-  type: "object", additionalProperties: false, required: ["picks"],
-  properties: { picks: { type: "array", minItems: 1, maxItems: 3, items: { type: "object", additionalProperties: false, required: ["champ", "why"], properties: { champ: { type: "string" }, why: { type: "string" } } } } },
+  type: "object", additionalProperties: false, required: ["need", "picks"],
+  properties: { need: { type: "string" }, picks: { type: "array", minItems: 1, maxItems: 3, items: { type: "object", additionalProperties: false, required: ["champ", "why"], properties: { champ: { type: "string" }, why: { type: "string" } } } } },
 });
-const PICK_SYSTEM = "Eres un entrenador de League of Legends que habla español de Colombia, directo y breve. El jugador está en selección de campeones. "
-  + "Te dan su rol, los campeones de su equipo, los del enemigo que ya se ven, los baneados y la lista de campeones que puede elegir. "
-  + "Recomienda 3 campeones de ESA lista (nombres exactos) para su rol, que contrarresten al equipo enemigo y combinen con el suyo, del mejor al peor. "
-  + "why = por qué, en máx. 25 palabras, nombrando contra quién o con quién combina.";
+const PICK_SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que habla español de Colombia, directo y breve. El jugador está en selección de campeones y le toca elegir pronto. "
+  + "Te dan su rol, los campeones de su equipo (con su rol), los del enemigo que ya se ven, los baneados y la lista de campeones que puede elegir. "
+  + "Primero mira SU equipo: qué tipo de daño lleva (físico o mágico), si tiene tanque o frontal, iniciación, control de masas y con qué escala; y qué le falta. "
+  + "Después mira al enemigo: a quién hay que contrarrestar y qué amenaza al jugador en su línea. "
+  + "need = qué le falta a su equipo y qué hay que contrarrestar del enemigo (máx. 25 palabras). "
+  + "picks = 3 campeones de ESA lista (nombres exactos) para su rol, del mejor al peor: que cubran lo que le falta a su equipo, combinen con sus aliados y contrarresten al enemigo. "
+  + "why = por qué, en máx. 25 palabras, nombrando con qué aliado combina y contra qué enemigo sirve.";
 
 /** La partida: campeón, rol, rival y equipos (lo que cambia en cada consulta). */
 function buildUser(m) {
@@ -202,6 +296,9 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
   let champs = null, items = null, info = null, perks = null, patch = ""; // del cliente: campeones, ítems terminados (y qué hace cada uno), runas, parche
   const icons = new Map(); // ícono de cada ítem (data: URL), para la ventana de LoL
   let lastAdvice = null; // la build de la selección: { champ, enemies, advice } (se reusa al empezar la partida si nada cambió)
+  // La partida en curso: su build y las recomendaciones que van saliendo según el marcador
+  let game = null, lastLive = 0, lastThreat = "", lastUpdateAt = 0, updates = 0, updating = false;
+  const MAX_UPDATES = 5, UPDATE_EVERY = 300, UPDATE_FROM = 300; // por partida; segundos de juego entre una y otra; desde el minuto 5
   const riotRunes = new Map(); // campeón|rol → runas que recomienda el cliente
   let sel = null, selKey = "", lastC = null; // la selección de campeones en curso
   const lcu = () => {
@@ -224,10 +321,10 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     return items;
   }
   /** Le pone a la build los íconos de sus ítems (del propio cliente, con su clave: la ventana no los puede pedir sola). */
-  async function withIcons(advice, c) {
+  async function withIcons(advice, c, names = advice?.build) {
     if (!advice || !c) return advice;
     const out = {};
-    for (const n of advice.build) {
+    for (const n of names) {
       const p = info?.get(n)?.icon;
       if (!p) continue;
       if (!icons.has(p)) {
@@ -253,8 +350,9 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     return SYSTEM + "\n\n" + catalog(info, (await runeTree(c)).text, patch);
   }
   /** Pregunta a Claude con un esquema JSON. → { out, kind (login | claude | vacio), cost } */
-  async function askJson(schema, system, input) {
-    const args = ["-p", "--output-format", "json", "--json-schema", schema, "--model", model() || "sonnet", "--system-prompt", system,
+  async function askJson(schema, system, input, fast = false) {
+    // fast: sin «pensar» (unos 10 s menos), para cuando ya te toca elegir
+    const args = ["-p", "--output-format", "json", "--json-schema", schema, "--model", model() || "sonnet", ...(fast ? ["--settings", '{"alwaysThinkingEnabled":false}'] : []), "--system-prompt", system,
       "--tools", "", "--strict-mcp-config", "--setting-sources", "project", "--no-session-persistence", "--effort", "low", "--max-budget-usd", "0.15"];
     const res = await ask({ args, input, schema, system });
     let out = res?.structured_output;
@@ -285,7 +383,8 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     const bans = [...new Set(actions.filter((a) => a.type === "ban" && a.completed && a.championId).map((a) => name(a.championId)).filter(Boolean))];
     const champ = name(id);
     const final = s.timer?.phase === "FINALIZATION"; // todos eligieron: faltan ~30 s para la pantalla de carga
-    const key = JSON.stringify([champ, pos, allies, enemies, bans, locked, final]);
+    const turn = locked ? "" : pickTurn(s.actions, me.cellId);
+    const key = JSON.stringify([champ, pos, allies, enemies, bans, locked, final, turn]);
     if (key === selKey) return;
     selKey = key;
     // Otro campeón: la build anterior ya no sirve
@@ -302,12 +401,22 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
       }
       runes = riotRunes.get(rk);
     }
-    sel = { picks: null, suggesting: false, advice: null, building: false, buildFor: "", error: "", ...sel, champ, pos: POS_ES[pos] ?? "", rawPos: pos, runes, allies, enemies, bans, locked };
+    sel = { picks: null, need: "", suggesting: false, advice: null, building: false, buildFor: "", error: "", pickedVs: "", ...sel, champ, pos: POS_ES[pos] ?? "", rawPos: pos, runes, allies, enemies, bans, locked, turn };
     emitSel();
+    // Justo antes de tu turno (el anterior está en curso) se analiza solo qué campeón te conviene; y otra vez cuando te toca,
+    // si mientras tanto alguien eligió (lo normal: el enemigo acaba de mostrar su campeón).
+    autoPick();
     // Al fijar tu campeón: la build y las runas para este equipo. Y otra vez al final si el enemigo eligió más campeones desde entonces,
     // así llega la build contra el equipo completo antes de la pantalla de carga.
     const stale = final && sel.builtVs && !sameTeam(sel.builtVs, enemies) && enemies.length > sel.builtVs.length;
     if (locked && champ && (sel.buildFor !== champ || stale) && !sel.building) buildNow().catch((e) => log("error: " + String(e?.message ?? e).slice(0, 120)));
+  }
+
+  /** Una vez por momento del turno («pronto» y «te toca»), y solo si alguien eligió desde el último análisis. */
+  function autoPick() {
+    if (!sel || !sel.turn || sel.locked || sel.suggesting || sel.autoTurn === sel.turn) return;
+    sel.autoTurn = sel.turn;
+    if (sel.pickedVs !== JSON.stringify([sel.allies, sel.enemies, sel.bans])) suggest().catch((e) => log("error: " + String(e?.message ?? e).slice(0, 120)));
   }
 
   /** Build, runas y su porqué para el campeón de la selección (al fijarlo, o con el botón). */
@@ -333,31 +442,39 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
   async function suggest() {
     const c = lastC;
     if (!sel || sel.suggesting || !c) return;
-    sel.suggesting = true; sel.error = ""; emitSel();
+    sel.suggesting = true; sel.error = ""; sel.pickedVs = JSON.stringify([sel.allies, sel.enemies, sel.bans]); emitSel();
     try {
+      const t0 = Date.now();
       const names = await champMap(c);
       const ids = (await get(c.port, "/lol-champ-select/v1/pickable-champion-ids", c.pass)).body;
       const taken = new Set([...sel.enemies, ...sel.bans, ...sel.allies.map((a) => a.replace(/ \(.*\)$/, ""))]);
       const pickable = (Array.isArray(ids) && ids.length ? ids.map((i) => names.get(i)) : [...names.values()])
         .filter((n) => n && !taken.has(n)).sort((a, b) => a.localeCompare(b, "es"));
-      const { out, kind, cost } = await askJson(PICK_SCHEMA, PICK_SYSTEM, buildPickUser({ ...sel, pos: sel.rawPos }, pickable));
+      const { out, kind, cost } = await askJson(PICK_SCHEMA, PICK_SYSTEM, buildPickUser({ ...sel, pos: sel.rawPos }, pickable), sel.turn === "now");
       const picks = cleanPicks(out, pickable);
-      log(`selección: recomendar campeón → ${picks ? picks.map((p) => p.champ).join(", ") : "nada (" + kind + ")"}${cost}`);
-      if (sel) { sel.picks = picks; sel.error = picks ? "" : kind; }
-    } finally { if (sel) { sel.suggesting = false; emitSel(); } }
+      log(`selección: recomendar campeón → ${picks ? picks.map((p) => p.champ).join(", ") : "nada (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}`);
+      if (sel) { sel.picks = picks ?? sel.picks; sel.need = picks ? String(out?.need ?? "").replace(/\s+/g, " ").trim().slice(0, 220) : sel.need; sel.pickN = (sel.pickN ?? 0) + (picks ? 1 : 0); sel.error = picks ? "" : kind; }
+    } finally { if (sel) { sel.suggesting = false; emitSel(); autoPick(); } } // si mientras pensaba ya te tocó y alguien eligió, se analiza otra vez
   }
 
   async function inGame(c) {
+    // Con la build ya dada basta mirar el marcador cada 20 s
+    if (gameKey && Date.now() - lastLive < 20_000) return;
+    lastLive = Date.now();
     const r = await get(2999, "/liveclientdata/allgamedata", null, 3000);
     const m = r.code === 200 ? matchup(r.body) : null;
     if (!m) return;
     const sess = c ? (await get(c.port, "/lol-gameflow/v1/session", c.pass)).body : null;
     const key = `${sess?.gameData?.gameId ?? ""}|${m.champ}|${m.rival}`;
-    if (key === gameKey || advising) return;
+    if (advising) return;
+    if (key === gameKey) return maybeUpdate(c, r.body, m);
     gameKey = key;
+    game = { m, advice: null, update: null, owned: [] };
+    lastThreat = ""; lastUpdateAt = 0; updates = 0;
     // La build de la selección ya era contra este mismo equipo: se muestra al instante, sin otra consulta
     if (lastAdvice && lastAdvice.champ === m.champ && sameTeam(lastAdvice.enemies, m.enemies)) {
       log(`partida ${m.champ} vs ${m.rival || "?"} → build de la selección`);
+      game.advice = lastAdvice.advice;
       return onState({ phase: "game", game: m, advice: lastAdvice.advice });
     }
     onState({ phase: "game", game: m });
@@ -369,10 +486,37 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
       const advice = await withIcons(cleanAdvice(out, list, perks?.names), c);
       const error = advice ? "" : kind;
       log(`partida ${m.champ} vs ${m.rival || "?"} → ${advice ? "consejo listo" : "sin consejo (" + error + ")"}${cost}`);
+      if (game) game.advice = advice;
       onState(advice ? { phase: "game", game: m, advice } : { phase: "game", game: m, error });
       // Si falló, se reintenta en 1 min (p. ej. ya volviste a iniciar sesión), hasta 3 veces por partida
       if (!advice && (tries.get(key) ?? 0) < 2) { tries.set(key, (tries.get(key) ?? 0) + 1); setTimeout(() => { if (gameKey === key) gameKey = ""; }, 60_000); }
     } finally { advising = false; }
+  }
+
+  /** La build se actualiza con la partida: si cambió quién va fuerte, la ventaja de oro o terminaste un ítem, opciones para el próximo. */
+  async function maybeUpdate(c, d, m) {
+    if (updating || !game?.advice || !c) return;
+    await itemList(c);
+    const idNames = new Map([...info].map(([n, v]) => [v.id, n]));
+    const snap = snapshot(d, idNames);
+    if (!snap) return;
+    // Los ítems que ya tienes se marcan en la build aunque no toque recomendar nada
+    if (snap.me.items.join("|") !== game.owned.join("|")) { game.owned = snap.me.items; onState({ phase: "game", game: m, advice: game.advice, update: game.update, owned: game.owned, quiet: true }); }
+    const k = threatKey(snap);
+    if (!lastThreat) { lastThreat = k; return; } // el punto de partida
+    if (snap.time < UPDATE_FROM || snap.time - lastUpdateAt < UPDATE_EVERY || updates >= MAX_UPDATES || k === lastThreat) return;
+    lastThreat = k; lastUpdateAt = snap.time; updates++; updating = true;
+    try {
+      const t0 = Date.now();
+      const system = UPDATE_SYSTEM + "\n\n" + catalog(info, "", patch);
+      const { out, kind, cost } = await askJson(UPDATE_SCHEMA, system, buildUpdateUser(m, snap, game.advice.build));
+      const upd = cleanUpdate(out, items, snap.me.items);
+      log(`partida min ${Math.floor(snap.time / 60)} (${k}) → ${upd ? upd.options.map((o) => o.item).join(" / ") : "sin recomendación (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}`);
+      if (!upd || !game) return;
+      const ic = await withIcons(upd, c, upd.options.map((o) => o.item));
+      game.update = { ...ic, min: Math.floor(snap.time / 60), n: updates };
+      onState({ phase: "game", game: m, advice: game.advice, update: game.update, owned: game.owned });
+    } finally { updating = false; }
   }
   async function tick() {
     if (busy || !enabled()) return;
@@ -384,6 +528,7 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
       if (p !== lastPhase) {
         lastPhase = p;
         if (p !== "ChampSelect") { sel = null; selKey = ""; }
+        if (p !== "InProgress") { game = null; lastLive = 0; }
         if (p === "ChampSelect") { lastAdvice = null; onState({ phase: "select", select: null }); } // la ventana de LoL aparece apenas entras
         if (!["ChampSelect", "InProgress", "GameStart"].includes(p)) onState({ phase: p ? "client" : "off" });
       }
@@ -402,7 +547,7 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
   };
 }
 
-module.exports = { createLol, parseLockfile, finishedItems, itemInfo, matchup, cleanAdvice, cleanPicks, buildUser, catalog, runeTreeOf, POS_ES };
+module.exports = { createLol, parseLockfile, finishedItems, itemInfo, matchup, snapshot, threatKey, cleanUpdate, pickTurn, buildUpdateUser, cleanAdvice, cleanPicks, buildUser, catalog, runeTreeOf, POS_ES };
 
 // Autoprueba (sin red): `node src/integrations/lol.js`
 if (require.main === module) {
@@ -434,6 +579,24 @@ if (require.main === module) {
   const m = matchup(d);
   assert.deepStrictEqual([m.champ, m.pos, m.rival, m.allies, m.enemies], ["Kai'Sa", "bottom", "Vayne", ["Rell"], ["Vayne", "Mel"]]);
   assert.strictEqual(matchup({ allPlayers: [] }), null);
+  // El marcador: K/D/A, oro en ítems y los ítems terminados que ya tienes
+  const live = { ...d, gameData: { gameMode: "CLASSIC", gameTime: 600.4 }, activePlayer: { riotId: "Fede#LAN", currentGold: 812.6 }, allPlayers: [
+    { ...d.allPlayers[0], level: 9, scores: { kills: 2, deaths: 1, assists: 3, creepScore: 80 }, items: [{ itemID: 3031, price: 3450, count: 1 }, { itemID: 1036, price: 350, count: 2 }] },
+    { ...d.allPlayers[1], level: 7, scores: { kills: 0, deaths: 2, assists: 4, creepScore: 10 }, items: [] },
+    { ...d.allPlayers[2], level: 11, scores: { kills: 6, deaths: 1, assists: 0, creepScore: 95 }, items: [{ itemID: 3006, price: 1100, count: 1 }, { itemID: 9, price: 3000, count: 1 }] },
+    { ...d.allPlayers[3], level: 7, scores: { kills: 0, deaths: 1, assists: 5, creepScore: 12 }, items: [] },
+  ] };
+  const snap = snapshot(live, new Map([[3031, "Filo infinito"], [3006, "Grebas de berserker"]]));
+  assert.deepStrictEqual([snap.time, snap.myGold, snap.me.k, snap.me.gold, snap.me.items, snap.enemies[0].gold], [600, 812, 2, 4150, ["Filo infinito"], 4100]);
+  assert.strictEqual(threatKey(snap), "Vayne|parejo|1");
+  assert.ok(buildUpdateUser(m, snap, ["Filo infinito"]).includes("- Vayne 6/1/0, nivel 11"));
+  // Opciones para el próximo ítem: solo ítems que existen y que no tengas
+  assert.deepStrictEqual(cleanUpdate({ situation: "Vayne va fuerte", options: [{ item: "Filo infinito", why: "ya lo tengo" }, { item: "grebas de berserker", why: "velocidad" }, { item: "Inventado", why: "x" }], say: "ojo" }, its, ["Filo infinito"]), null);
+  assert.strictEqual(cleanUpdate({ situation: "s", options: [{ item: "Filo infinito", why: "a" }, { item: "Grebas de berserker", why: "b" }], say: "" }, its).options.length, 2);
+  // ¿Cuándo te toca? El turno anterior al tuyo en curso = pronto; el tuyo = ya
+  const turns = (cur) => [[{ actorCellId: 5, type: "ban", completed: true }], [{ actorCellId: 6, type: "pick", completed: cur > 1, isInProgress: cur === 1 }], [{ actorCellId: 1, type: "pick", completed: cur > 2, isInProgress: cur === 2 }],
+    [{ actorCellId: 7, type: "pick", completed: false, isInProgress: cur === 3 }], [{ actorCellId: 8, type: "pick", completed: false }]];
+  assert.deepStrictEqual([pickTurn(turns(1), 1), pickTurn(turns(2), 1), pickTurn(turns(3), 1), pickTurn(turns(1), 7), pickTurn(turns(1), 8), pickTurn([], 1)], ["soon", "now", "", "soon", "", ""]);
   assert.ok(buildUser(m).includes("Rival de línea: Vayne."));
   // El modelo no puede colar ítems que no existen; textos acotados
   const a = cleanAdvice({ build: ["filo infinito", "Espada del Rey Arruinado (vieja)", "Grebas de berserker", "Filo infinito"], runes: "Ritmo letal", tips: ["Juega por nivel 2", ""], say: "Tradea con la Q." }, its);

@@ -1096,8 +1096,10 @@ const lol = createLol({
   log: (l) => bootLog("lol: " + l),
   onState: (s) => {
     // A la isla, la selección solo cuando cambia tu campeón (la ventana de LoL recibe todo)
+    // y de la partida solo la build del principio (lo que va saliendo después lo muestra y lo dice la ventana de LoL)
     const islandKey = s?.phase === "select" ? `${s.select?.champ}|${s.select?.pos}` : "";
-    if (win && !win.isDestroyed() && (s?.phase !== "select" || islandKey !== lolIslandKey)) win.webContents.send("lol", s);
+    const later = s?.phase === "game" && (s.update || s.quiet || s.owned);
+    if (win && !win.isDestroyed() && !later && (s?.phase !== "select" || islandKey !== lolIslandKey)) win.webContents.send("lol", s);
     lolIslandKey = islandKey;
     lolWin.update(s);
   },
