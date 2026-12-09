@@ -1089,7 +1089,7 @@ ipcMain.handle("neo-aloud", (_e, text) => (prefs.neoAloud === false || mini ? nu
 // Los consejos de LoL sí suenan en modo mini: jugando a pantalla completa no ves a Nimbo, así que te los dice.
 ipcMain.handle("lol-aloud", (_e, text) => (prefs.lolTips === false ? null : localSpeech(text)));
 
-// --- League of Legends, estilo "profesor" (lol.js): solo las APIs locales oficiales de Riot; una consulta a Claude por partida ---
+// --- League of Legends, estilo "profesor" (lol.js): solo las APIs locales oficiales de Riot y las estadísticas de OP.GG; Claude solo ajusta la build a la partida ---
 const LOL_DIR = path.join(require("os").tmpdir(), "nimbo-lol");
 const lol = createLol({
   ask: async ({ args, input, schema, system }) => {

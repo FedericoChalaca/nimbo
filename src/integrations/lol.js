@@ -4,11 +4,14 @@
 //   · Cliente (LCU): https://127.0.0.1:<puerto> con la clave del archivo `lockfile` de la carpeta de LoL. De aquí: en qué fase está
 //     (selección de campeón, partida…), tu campeón y rol, y las runas que el propio cliente recomienda.
 //   · Partida en curso: https://127.0.0.1:2999/liveclientdata/allgamedata (sin clave). De aquí: tu campeón, tu rival de línea y los dos equipos.
-// Una partida = UNA consulta a Claude (al empezar), con los ítems que existen en tu parche (los da el cliente, así no inventa ítems viejos).
+// La base son las estadísticas de OP.GG del parche (opgg.js): la build y las runas que más ganan salen AL INSTANTE y sin gastar nada.
+// Claude solo la ajusta a esta partida, con una consulta corta (sin «pensar») que lleva esos datos en vez del catálogo completo de ítems.
+// Si OP.GG no responde, se hace como antes: una consulta con los ítems que existen en tu parche (los da el cliente).
 // Sin Electron, para poder probarlo: `node src/integrations/lol.js`.
 const fs = require("fs");
 const https = require("https");
 const path = require("path");
+const { createOpgg, scalingText } = require("./opgg");
 
 const DIRS = ["C:\\Riot Games\\League of Legends", "D:\\Riot Games\\League of Legends", "D:\\juegos\\Riot Games\\League of Legends", "E:\\Riot Games\\League of Legends"];
 // La autoridad que firma los certificados de las APIs locales de LoL (pública: https://static.developer.riotgames.com/docs/lol/riotgames.pem).
@@ -109,13 +112,32 @@ function snapshot(d, idNames = new Map()) {
   };
 }
 const teamGold = (s) => ({ mine: s.me.gold + s.allies.reduce((t, p) => t + p.gold, 0), theirs: s.enemies.reduce((t, p) => t + p.gold, 0) });
-/** Lo que, si cambia, amerita otra recomendación: el enemigo que va más fuerte, quién lleva la ventaja de oro y cuántos ítems terminaste. */
-function threatKey(s) {
+/** Quién te ha matado, del que más al que menos (los eventos de la partida: lo mismo que sale en el registro de asesinatos). → [{ champ, n }] */
+function killers(d) {
+  const { all, mine } = findMe(d);
+  if (!mine) return [];
+  const short = (p) => String(p.riotIdGameName ?? p.riotId ?? p.summonerName ?? "").split("#")[0];
+  const me = short(mine), champOf = new Map(all.map((p) => [short(p), p.championName]));
+  const n = new Map();
+  for (const e of Array.isArray(d?.events?.Events) ? d.events.Events : []) {
+    const who = e?.EventName === "ChampionKill" && e.VictimName === me ? champOf.get(e.KillerName) : null; // torres y súbditos no cuentan
+    if (who) n.set(who, (n.get(who) ?? 0) + 1);
+  }
+  return [...n].map(([champ, k]) => ({ champ, n: k })).sort((a, b) => b.n - a.n);
+}
+/** Cómo vas, sin gastar nada: tu K/D/A, tus súbditos por minuto, la diferencia de oro entre equipos y quién te mata. */
+function liveStatus(s, kills = []) {
+  const g = teamGold(s);
+  return { k: s.me.k, d: s.me.d, a: s.me.a, csMin: s.time >= 60 ? Math.round((s.me.cs / (s.time / 60)) * 10) / 10 : 0, diff: g.mine - g.theirs, killers: kills.slice(0, 3) };
+}
+/** Lo que, si cambia, amerita otra recomendación: el enemigo que va más fuerte, quién lleva la ventaja de oro, cuántos ítems terminaste
+ *  y si alguien ya te mató tres veces. */
+function threatKey(s, kills = []) {
   const top = [...s.enemies].sort((a, b) => (b.gold + 300 * b.k) - (a.gold + 300 * a.k))[0];
   const avg = s.enemies.length ? s.enemies.reduce((t, p) => t + p.gold, 0) / s.enemies.length : 0;
   const fed = top && ((top.k >= 4 && top.k - top.d >= 3) || top.gold - avg >= 1500) ? top.champ : "";
   const g = teamGold(s), diff = g.mine - g.theirs;
-  return `${fed}|${diff > 2500 ? "ganando" : diff < -2500 ? "perdiendo" : "parejo"}|${s.me.items.length}`;
+  return `${fed}|${diff > 2500 ? "ganando" : diff < -2500 ? "perdiendo" : "parejo"}|${s.me.items.length}|${kills[0]?.n >= 3 ? kills[0].champ : ""}`;
 }
 
 // Durante la partida: opciones para el PRÓXIMO ítem (varias, el jugador decide: así lo pide la política de Riot para apps de terceros)
@@ -137,12 +159,68 @@ const UPDATE_SYSTEM = "Eres un entrenador de League of Legends de nivel Challeng
   + "say = una frase corta para decir en voz alta (máx. 25 palabras, sin listas ni símbolos). "
   + "Tú das opciones y razones; el jugador decide. Nada de temporizadores ni de seguir cooldowns enemigos.";
 
-function buildUpdateUser(m, s, plan = []) {
+// Lo mismo, pero con las estadísticas de OP.GG en la consulta (corta) y dos respuestas más: cómo hacer más daño y cómo jugar lo que queda
+const UPDATE2_SCHEMA = JSON.stringify({
+  type: "object", additionalProperties: false, required: ["situation", "options", "damage", "plan", "say"],
+  properties: { ...JSON.parse(UPDATE_SCHEMA).properties, damage: { type: "string" }, plan: { type: "string" } },
+});
+const UPDATE2_SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que habla español de Colombia, directo y breve. La partida va en curso. "
+  + "Te dan el marcador (lo mismo que el jugador ve con Tab), quién lo ha matado, la build que tenía planeada y las estadísticas de OP.GG de ESTE parche para su campeón: "
+  + "los ítems que se le compran con su porcentaje de victorias y lo que hace cada uno, y cuánto gana según lo que dure la partida. Confía en esos datos y no en parches viejos. "
+  + "Devuelve: situation = cómo van el jugador y su equipo y cuál es la amenaza principal (máx. 25 palabras); "
+  + "options = 2 o 3 opciones para el PRÓXIMO ítem, la mejor primero, con nombres exactos de las listas y que NO tenga ya; si lo están matando, una opción debe ayudarle a sobrevivir a quien lo mata; "
+  + "why de cada una = cuándo conviene (máx. 20 palabras, nombra al enemigo que la justifica); "
+  + "damage = cómo hacer más daño desde ya (máx. 25 palabras): qué comprar según la armadura, resistencia mágica o vida que está comprando el enemigo, y a quién pegarle en las peleas; "
+  + "plan = cómo jugar lo que queda según cómo escala su campeón frente a los enemigos y cómo va la partida (máx. 25 palabras); "
+  + "say = una frase corta para decírsela al jugador en voz alta, hablándole de tú (máx. 25 palabras, sin listas ni símbolos). "
+  + "Tú das opciones y razones; el jugador decide. Nada de temporizadores ni de seguir cooldowns enemigos.";
+
+/**
+ * Las estadísticas de OP.GG en texto, para Claude. g = el campeón (opgg.champ), r = contra su rival (opgg.rival), byId = id de ítem → nombre
+ * en tu cliente, info = nombre → { desc }. Los ítems que ya tienes (owned) no se listan. Al final, los demás ítems del parche, solo el nombre.
+ */
+function opggText(champ, g, r, rival, byId, info, owned = []) {
+  const name = (id) => byId.get(id), have = new Set(owned);
+  const set = (x) => `${x.ids.map(name).filter(Boolean).join(" > ")} (${x.wr} % en ${x.play} partidas)`;
+  const pool = g.items.map((x) => ({ ...x, n: name(x.id) })).filter((x) => x.n && !have.has(x.n));
+  const listed = new Set(pool.map((x) => x.n));
+  const rest = [...info.keys()].filter((n) => !listed.has(n) && !have.has(n));
+  const lane = { "tú": "la tiene el jugador", rival: "la tiene el rival", parejo: "pareja" };
+  return [
+    `Estadísticas de OP.GG de este parche para ${champ}${g.play ? ` (${g.wr} % de victorias en ${g.play} partidas)` : ""}:`,
+    g.core ? `Build más usada: ${set(g.core)}.` : "",
+    g.cores.length > 1 ? `Otras builds: ${g.cores.slice(1).map(set).join("; ")}.` : "",
+    g.boots.length ? `Botas: ${g.boots.map(set).join("; ")}.` : "",
+    g.lengths.length ? `Victorias según lo que dure la partida: ${scalingText(g.lengths)}.` : "",
+    r?.play ? `Contra ${rival}: ${r.wr} % de victorias en ${r.play} partidas; ventaja en la línea: ${lane[r.lane] ?? "pareja"}.` : "",
+    r?.items?.length ? `Lo que más se compra contra ${rival}: ${r.items.slice(0, 7).filter((x) => name(x.id)).map((x) => `${name(x.id)} ${x.wr} %`).join(", ")}.` : "",
+    "Ítems que se le compran a este campeón (victorias con el ítem · qué hace):",
+    ...pool.map((x) => `- ${x.n}: ${x.wr} % en ${x.play}${info.get(x.n)?.desc ? ` · ${info.get(x.n).desc}` : ""}`),
+    rest.length ? `Otros ítems del parche (sin datos con este campeón; solo si la partida exige algo que no esté arriba): ${rest.join(", ")}.` : "",
+  ].filter(Boolean).join("\n");
+}
+
+/** La build y las runas que más ganan según OP.GG, con los nombres de ítems de tu cliente: sale al instante y sin gastar nada. null si no alcanza. */
+function opggAdvice(champ, g, byId) {
+  const name = (id) => byId.get(id);
+  const core = (g?.core?.ids ?? []).map(name).filter(Boolean);
+  const build = [...new Set([core[0], name(g?.boots?.[0]?.ids[0]), ...core.slice(1), ...(g?.items ?? []).map((x) => name(x.id))].filter(Boolean))].slice(0, 6);
+  if (build.length < 3) return null;
+  const r = g.runes;
+  return {
+    build, buildWhy: g.core ? `Lo que más gana con ${champ} en este parche: ${g.core.wr} % de victorias en ${g.core.play} partidas (OP.GG).` : "",
+    runes: r ? [...r.primary, ...r.secondary].join(" · ") : "", runesWhy: r ? `Las runas más usadas con ${champ}: ${r.wr} % de victorias en ${r.play} partidas (OP.GG).` : "",
+    swaps: [], tips: [], say: "", source: "opgg",
+  };
+}
+
+function buildUpdateUser(m, s, plan = [], kills = []) {
   const line = (p) => `${p.champ} ${p.k}/${p.d}/${p.a}, nivel ${p.level}, ${p.cs} súbditos, ${p.gold} de oro en ítems${p.items.length ? ` (${p.items.join(", ")})` : ""}`;
   const g = teamGold(s);
   return [
     `Minuto ${Math.floor(s.time / 60)}.`,
     `Yo: ${line(s.me)}${m.pos ? `, rol ${POS_ES[m.pos]}` : ""}. Oro disponible: ${s.myGold}.`,
+    kills.length ? `Me han matado: ${kills.map((x) => `${x.champ} ${x.n} ${x.n === 1 ? "vez" : "veces"}`).join(", ")}.` : "",
     `Ya tengo: ${s.me.items.join(", ") || "ningún ítem terminado"}.`,
     "Mi equipo:", ...s.allies.map((p) => "- " + line(p)),
     "Equipo enemigo:", ...s.enemies.map((p) => "- " + line(p)),
@@ -158,7 +236,7 @@ function cleanUpdate(out, items, owned = []) {
   const have = new Set(owned);
   const opts = (Array.isArray(out?.options) ? out.options : []).map((o) => ({ item: known.get(str(o?.item, 60).toLowerCase()), why: str(o?.why, 180) })).filter((o) => o.item && !have.has(o.item));
   const uniq = opts.filter((o, i) => opts.findIndex((q) => q.item === o.item) === i).slice(0, 3);
-  return uniq.length >= 2 ? { situation: str(out?.situation, 220), options: uniq, say: str(out?.say, 220) } : null;
+  return uniq.length >= 2 ? { situation: str(out?.situation, 220), options: uniq, damage: str(out?.damage, 220), plan: str(out?.plan, 220), say: str(out?.say, 220) } : null;
 }
 
 /**
@@ -201,6 +279,53 @@ const SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que 
   + "tips = 3 consejos concretos para la línea y las peleas (máx. 18 palabras cada uno); "
   + "say = lo más importante en una o dos frases cortas para decirlo en voz alta (máx. 35 palabras, sin listas ni símbolos). "
   + "Solo información que el jugador ve en pantalla: nada de temporizadores ni de seguir cooldowns enemigos.";
+
+// Con las estadísticas de OP.GG en la consulta: Claude solo ajusta la build más usada a ESTA partida (las runas son las de OP.GG)
+const BUILD2_SCHEMA = JSON.stringify({
+  type: "object", additionalProperties: false, required: ["build", "buildWhy", "swaps", "tips", "say"],
+  properties: {
+    build: { type: "array", items: { type: "string" }, minItems: 3, maxItems: 6 }, buildWhy: { type: "string" },
+    swaps: { type: "array", items: { type: "string" }, maxItems: 3 }, tips: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 3 }, say: { type: "string" },
+  },
+});
+const BUILD2_SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que habla español de Colombia, directo y breve. "
+  + "Te dan una partida (en selección de campeones o recién empezada) y las estadísticas de OP.GG de ESTE parche para el campeón del jugador: su build más usada, otras builds, "
+  + "los ítems que se le compran con su porcentaje de victorias y lo que hace cada uno, cuánto gana según lo que dure la partida y cómo le va contra su rival. "
+  + "Confía en esos datos y no en lo que recuerdes de parches viejos. Parte de la build más usada y cámbiala SOLO donde este equipo enemigo lo justifique "
+  + "(mucho daño mágico o físico, tanques, curación, escudos, asesinos que llegan al jugador). "
+  + "Devuelve: build = 6 ítems en orden de compra, con nombres exactos de las listas; "
+  + "buildWhy = qué cambiaste frente a la build más usada y por qué, o por qué se queda igual (máx. 30 palabras, nombra a los enemigos que lo justifican); "
+  + "swaps = hasta 3 cambios situacionales del tipo «Si X se pone fuerte, cambia A por B» (A y B de las listas); "
+  + "tips = 3 consejos concretos para la línea y las peleas contra este rival y este equipo; uno debe decir en qué tramo de la partida gana más su campeón y cómo jugarlo (máx. 20 palabras cada uno); "
+  + "say = lo más importante en una o dos frases cortas para decírselo al jugador en voz alta, hablándole de tú (máx. 30 palabras, sin listas ni símbolos). "
+  + "Solo información que el jugador ve en pantalla: nada de temporizadores ni de seguir cooldowns enemigos.";
+
+const PICK2_SYSTEM = "Eres un entrenador de League of Legends de nivel Challenger que habla español de Colombia, directo y breve. El jugador está en selección de campeones y le toca elegir pronto. "
+  + "Te dan su rol, los campeones de su equipo (con su rol), los del enemigo que ya se ven, los baneados y una lista corta de candidatos con datos de OP.GG de este parche: "
+  + "cuánto gana cada uno en ese rol, cuántas partidas lleva el jugador con él y cómo le va contra los enemigos que ya se ven. "
+  + "Primero mira SU equipo: qué tipo de daño lleva (físico o mágico), si tiene tanque o frontal, iniciación, control de masas y con qué escala; y qué le falta. "
+  + "Después mira al enemigo: a quién hay que contrarrestar y qué amenaza al jugador en su línea. "
+  + "need = qué le falta a su equipo y qué hay que contrarrestar del enemigo (máx. 25 palabras). "
+  + "picks = 3 campeones de ESA lista (nombres exactos), del mejor al peor: que cubran lo que le falta a su equipo, combinen con sus aliados y contrarresten al enemigo; "
+  + "con cifras parecidas, prefiere los que el jugador ya ha jugado. "
+  + "why = por qué, en máx. 25 palabras, con el dato que lo respalda y nombrando con qué aliado combina o contra qué enemigo sirve.";
+
+const norm = (n) => String(n ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+/**
+ * Los candidatos para elegir, con sus datos: tus campeones más jugados que sirven en ese rol y los mejores de la meta, solo los que puedes elegir.
+ * meta = [{ name, wr }] del mejor al peor · mine = [{ name, play, wr }] · vs = Map nombre normalizado → [{ enemy, wr }]
+ * → [{ name, text }]
+ */
+function pickCandidates(pickable, meta = [], mine = [], vs = new Map()) {
+  const can = new Map(pickable.map((n) => [norm(n), n])), inMeta = new Map(meta.map((m) => [norm(m.name), m]));
+  const my = mine.filter((c) => can.has(norm(c.name)) && inMeta.has(norm(c.name))).slice(0, 6);
+  const keys = [...new Set([...my.map((c) => norm(c.name)), ...meta.map((m) => norm(m.name)).filter((k) => can.has(k)).slice(0, 12)])];
+  return keys.map((k) => {
+    const me = my.find((c) => norm(c.name) === k);
+    return { name: can.get(k), text: `${can.get(k)}: gana ${inMeta.get(k).wr} % en este parche` + (me ? `; el jugador lleva ${me.play} partidas con él (${me.wr} % de victorias)` : "")
+      + (vs.get(k) ?? []).map((x) => `; contra ${x.enemy} gana ${x.wr} %`).join("") };
+  });
+}
 
 // Recomendación de campeón en la selección: 3 de los que el jugador puede elegir, según los picks de los dos equipos
 const PICK_SCHEMA = JSON.stringify({
@@ -247,13 +372,13 @@ function runeTreeOf(styles, perks) {
   return { text: lines.join("\n"), names: [...names] };
 }
 
-function buildPickUser(sel, pickable) {
+function buildPickUser(sel, pickable, cands = null) {
   return [
     `Mi rol: ${POS_ES[sel.pos] ?? "no asignado"}.`,
     `Mi equipo: ${sel.allies.join(", ") || "nadie ha elegido"}.`,
     `Equipo enemigo: ${sel.enemies.join(", ") || "nadie ha elegido"}.`,
     `Baneados: ${sel.bans.join(", ") || "ninguno"}.`,
-    `Campeones que puedo elegir: ${pickable.join(" · ")}.`,
+    cands ? "Candidatos (elige SOLO de esta lista):\n" + cands.map((c) => "- " + c.text).join("\n") : `Campeones que puedo elegir: ${pickable.join(" · ")}.`,
   ].join("\n");
 }
 
@@ -280,7 +405,7 @@ function cleanAdvice(out, items, runeNames = []) {
   const okRune = new Map(runeNames.map((n) => [n.toLowerCase(), n]));
   const runeList = Array.isArray(out?.runes) ? out.runes.map((r) => str(r, 40)).map((r) => (okRune.size ? okRune.get(r.toLowerCase()) : r)).filter(Boolean) : [];
   const runes = runeList.length ? [...new Set(runeList)].join(" · ") : typeof out?.runes === "string" ? str(out.runes, 160) : "";
-  return { build: [...new Set(build)], buildWhy: str(out?.buildWhy, 280), runes, runesWhy: str(out?.runesWhy, 240), swaps, tips, say };
+  return { build: [...new Set(build)].slice(0, 6), buildWhy: str(out?.buildWhy, 280), runes, runesWhy: str(out?.runesWhy, 240), swaps, tips, say };
 }
 
 /**
@@ -288,12 +413,16 @@ function cleanAdvice(out, items, runeNames = []) {
  * @param onState  ({ phase, select?, game?, advice?, error? }) => void — cuando cambia algo que mostrar
  * @param enabled  () => boolean
  * @param dirs     carpetas donde buscar el lockfile
+ * @param opgg     las estadísticas (opgg.js); para pruebas
  */
-function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS, log = () => {}, model = () => "sonnet" }) {
+function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS, log = () => {}, model = () => "sonnet", opgg = null }) {
   let timer = null, busy = false;
   let lastPhase = "", gameKey = "", advising = false;
   const tries = new Map(); // partida → reintentos de la consulta
   let champs = null, items = null, info = null, perks = null, patch = ""; // del cliente: campeones, ítems terminados (y qué hace cada uno), runas, parche
+  let champIds = new Map(), itemById = new Map(); // nombre de campeón (normalizado) → id · id de ítem → nombre
+  let locale = "", me = null; // del cliente: su idioma y quién eres (Riot ID y región) para leer tu perfil de OP.GG
+  const og = opgg ?? createOpgg({ enabled, lang: () => locale || "es_MX", log });
   const icons = new Map(); // ícono de cada ítem (data: URL), para la ventana de LoL
   let lastAdvice = null; // la build de la selección: { champ, enemies, advice } (se reusa al empezar la partida si nada cambió)
   // La partida en curso: su build y las recomendaciones que van saliendo según el marcador
@@ -308,13 +437,13 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     return found?.v ?? null;
   };
   async function champMap(c) {
-    if (!champs) { const r = await get(c.port, "/lol-game-data/assets/v1/champion-summary.json", c.pass); if (Array.isArray(r.body)) champs = new Map(r.body.filter((x) => x.id > 0).map((x) => [x.id, x.name])); }
+    if (!champs) { const r = await get(c.port, "/lol-game-data/assets/v1/champion-summary.json", c.pass); if (Array.isArray(r.body)) { const l = r.body.filter((x) => x.id > 0); champs = new Map(l.map((x) => [x.id, x.name])); champIds = new Map(l.filter((x) => x.id < 5000).flatMap((x) => [[norm(x.alias), x.id], [norm(x.name), x.id]])); } } // ids ≥ 5000 = copias de otros modos
     return champs ?? new Map();
   }
   async function itemList(c) {
     if (!items?.length) {
       const r = await get(c.port, "/lol-game-data/assets/v1/items.json", c.pass);
-      info = itemInfo(r.body); items = [...info.keys()];
+      info = itemInfo(r.body); items = [...info.keys()]; itemById = new Map([...info].map(([n, v]) => [v.id, n]));
       const v = (await get(c.port, "/lol-patch/v1/game-version", c.pass)).body;
       patch = typeof v === "string" ? v.split(".").slice(0, 2).join(".") : "";
     }
@@ -362,6 +491,54 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     return { out, kind: /authenticat|401|log ?in|expired/i.test(why) ? "login" : why ? "claude" : "vacio", cost: res?.total_cost_usd ? ` (${res.total_cost_usd.toFixed(3)} USD)` : "" };
   }
   const emitSel = () => { if (sel) onState({ phase: "select", select: { ...sel } }); };
+  /** Quién eres y en qué idioma está tu cliente (una vez). */
+  async function whoAmI(c) {
+    if (me || !c) return me;
+    const [s, r] = await Promise.all([get(c.port, "/lol-summoner/v1/current-summoner", c.pass), get(c.port, "/riotclient/region-locale", c.pass)]);
+    if (/^[a-z]{2}_[A-Z]{2}$/.test(r.body?.locale ?? "")) locale = r.body.locale;
+    if (s.body?.gameName && s.body?.tagLine && r.body?.region) me = { name: String(s.body.gameName), tag: String(s.body.tagLine), region: String(r.body.region) };
+    return me;
+  }
+  const profile = async (c) => ((await whoAmI(c)) ? og.profile(me.name, me.tag, me.region) : null);
+  /** Lo que sabe OP.GG del campeón en ese rol y contra ese rival, y lo que llevas tú con él. null si no hay datos (o no hay red). */
+  async function opggFor(c, champ, pos, rival = "") {
+    if (!c || !champ || !pos) return null;
+    await Promise.all([champMap(c), itemList(c), whoAmI(c)]);
+    const id = champIds.get(norm(champ)), opp = champIds.get(norm(rival));
+    if (!id) return null;
+    const [g, r, prof] = await Promise.all([og.champ(id, pos), opp ? og.rival(id, opp, pos) : null, profile(c)]);
+    if (!g) return null;
+    const mine = prof?.champs.find((x) => x.id === id);
+    return { g, r, facts: { wr: g.wr, play: g.play, scaling: scalingText(g.lengths), skills: g.skills, rival: r?.play ? { name: rival, wr: r.wr, play: r.play, lane: r.lane } : null,
+      mine: mine ? { play: mine.play, wr: mine.wr, kda: mine.kda } : null } };
+  }
+  /** De los enemigos que ya se ven, cuáles juegan tu rol (según OP.GG) y contra quién pierden. → { rival (el más probable), vs: Map campeón → [{ enemy, wr }] } */
+  async function laneEnemies(c, enemies, pos) {
+    const vs = new Map();
+    if (!pos || !enemies.length) return { rival: "", vs };
+    await Promise.all([champMap(c), whoAmI(c)]);
+    const lanes = await Promise.all(enemies.map((e) => og.lane(champIds.get(norm(e)) ?? 0, pos)));
+    let rival = "", best = 0.25; // menos de 1 de cada 4 partidas en ese rol: no es tu rival de línea
+    lanes.forEach((l, i) => {
+      if (!l || l.role < 0.1) return;
+      if (l.role > best) { best = l.role; rival = enemies[i]; }
+      for (const x of l.counters) { const k = norm(champs?.get(x.id) ?? x.name); vs.set(k, [...(vs.get(k) ?? []), { enemy: enemies[i], wr: 100 - x.wr }]); }
+    });
+    return { rival, vs };
+  }
+  /** La build de la partida: primero la de OP.GG (al instante, show la pinta) y después la que Claude ajusta a este equipo.
+   *  Sin datos de OP.GG, como antes: una consulta con el catálogo del parche. → { advice, kind, cost, facts } */
+  async function adviceFor(c, m, show = () => {}) {
+    const list = await itemList(c);
+    const o = await opggFor(c, m.champ, m.pos, m.rival).catch(() => null);
+    const quick = o ? await withIcons(opggAdvice(m.champ, o.g, itemById), c) : null;
+    if (quick) await show(quick, o.facts);
+    const { out, kind, cost } = quick
+      ? await askJson(BUILD2_SCHEMA, BUILD2_SYSTEM, buildUser(m) + "\n\n" + opggText(m.champ, o.g, o.r, m.rival, itemById, info), true)
+      : await askJson(SCHEMA, await systemFor(c), buildUser(m));
+    const mine = cleanAdvice(quick && out ? { ...out, runes: quick.runes, runesWhy: quick.runesWhy } : out, list, quick ? [] : perks?.names);
+    return { advice: mine ? await withIcons(mine, c) : quick, kind: mine ? "" : kind, cost: cost + (quick ? " · con OP.GG" : ""), facts: o?.facts ?? null, own: !!mine };
+  }
 
   async function champSelect(c) {
     lastC = c;
@@ -426,15 +603,14 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     const champ = sel.champ;
     sel.building = true; sel.buildFor = champ; sel.error = ""; emitSel();
     try {
-      const list = await itemList(c);
       const vs = [...sel.enemies];
-      const m = { select: true, champ, pos: sel.rawPos, rival: "", allies: sel.allies, enemies: vs, mode: "" };
+      const { rival } = await laneEnemies(c, vs, sel.rawPos).catch(() => ({ rival: "" }));
+      const m = { select: true, champ, pos: sel.rawPos, rival, allies: sel.allies, enemies: vs, mode: "" };
       const t0 = Date.now();
-      const { out, kind, cost } = await askJson(SCHEMA, await systemFor(c), buildUser(m));
-      const advice = await withIcons(cleanAdvice(out, list, perks?.names), c);
-      log(`selección: build para ${champ} vs ${vs.length} enemigos → ${advice ? "lista" : "sin build (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}`);
+      const { advice, kind, cost, own } = await adviceFor(c, m, (quick, facts) => { if (sel?.champ === champ) { sel.advice = sel.advice ?? quick; sel.facts = facts; emitSel(); } });
+      log(`selección: build para ${champ} vs ${vs.length} enemigos → ${own ? "lista" : advice ? "la de OP.GG (" + kind + ")" : "sin build (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}`);
       if (advice) lastAdvice = { champ, enemies: vs, advice };
-      if (sel?.champ === champ) { sel.advice = advice ?? sel.advice; sel.builtVs = advice ? vs : sel.builtVs; sel.error = advice ? "" : kind; if (!advice && !sel.advice) sel.buildFor = ""; }
+      if (sel?.champ === champ) { sel.advice = own || !sel.advice ? advice ?? sel.advice : sel.advice; sel.builtVs = own ? vs : sel.builtVs; sel.error = sel.advice ? "" : kind; if (!sel.advice) sel.buildFor = ""; }
     } finally { if (sel) { sel.building = false; emitSel(); } }
   }
 
@@ -450,9 +626,16 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
       const taken = new Set([...sel.enemies, ...sel.bans, ...sel.allies.map((a) => a.replace(/ \(.*\)$/, ""))]);
       const pickable = (Array.isArray(ids) && ids.length ? ids.map((i) => names.get(i)) : [...names.values()])
         .filter((n) => n && !taken.has(n)).sort((a, b) => a.localeCompare(b, "es"));
-      const { out, kind, cost } = await askJson(PICK_SCHEMA, PICK_SYSTEM, buildPickUser({ ...sel, pos: sel.rawPos }, pickable), sel.turn === "now");
-      const picks = cleanPicks(out, pickable);
-      log(`selección: recomendar campeón → ${picks ? picks.map((p) => p.champ).join(", ") : "nada (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}`);
+      // Con OP.GG: una lista corta de candidatos con datos (la meta de tu rol, tus más jugados y cómo les va contra lo que se ve), en vez de los ~170 nombres
+      const [meta, prof, le] = await Promise.all([og.meta(sel.rawPos), profile(c).catch(() => null), laneEnemies(c, sel.enemies, sel.rawPos).catch(() => null)]);
+      const mine = (prof?.champs ?? []).map((x) => ({ ...x, name: names.get(x.id) ?? x.name }));
+      const cands = meta ? pickCandidates(pickable, meta, mine, le?.vs) : [];
+      const data = cands.length >= 3;
+      const allowed = data ? cands.map((x) => x.name) : pickable;
+      const { out, kind, cost } = await askJson(PICK_SCHEMA, data ? PICK2_SYSTEM : PICK_SYSTEM, buildPickUser({ ...sel, pos: sel.rawPos }, pickable, data ? cands : null), data || sel.turn === "now");
+      const picks = cleanPicks(out, allowed);
+      if (sel && mine.length) sel.mine = mine.slice(0, 5).map((x) => ({ name: x.name, play: x.play, wr: x.wr }));
+      log(`selección: recomendar campeón → ${picks ? picks.map((p) => p.champ).join(", ") : "nada (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}${data ? ` · ${cands.length} candidatos de OP.GG` : ""}`);
       if (sel) { sel.picks = picks ?? sel.picks; sel.need = picks ? String(out?.need ?? "").replace(/\s+/g, " ").trim().slice(0, 220) : sel.need; sel.pickN = (sel.pickN ?? 0) + (picks ? 1 : 0); sel.error = picks ? "" : kind; }
     } finally { if (sel) { sel.suggesting = false; emitSel(); autoPick(); } } // si mientras pensaba ya te tocó y alguien eligió, se analiza otra vez
   }
@@ -467,26 +650,30 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
     const sess = c ? (await get(c.port, "/lol-gameflow/v1/session", c.pass)).body : null;
     const key = `${sess?.gameData?.gameId ?? ""}|${m.champ}|${m.rival}`;
     if (advising) return;
-    if (key === gameKey) return maybeUpdate(c, r.body, m);
+    if (key === gameKey) return maybeUpdate(c, r.body);
     gameKey = key;
-    game = { m, advice: null, update: null, owned: [] };
+    const g = game = { m, advice: null, update: null, owned: [], o: null, live: null };
     lastThreat = ""; lastUpdateAt = 0; updates = 0;
     // La build de la selección ya era contra este mismo equipo: se muestra al instante, sin otra consulta
     if (lastAdvice && lastAdvice.champ === m.champ && sameTeam(lastAdvice.enemies, m.enemies)) {
       log(`partida ${m.champ} vs ${m.rival || "?"} → build de la selección`);
-      game.advice = lastAdvice.advice;
-      return onState({ phase: "game", game: m, advice: lastAdvice.advice });
+      g.advice = lastAdvice.advice;
+      onState({ phase: "game", game: m, advice: g.advice });
+      // Las estadísticas (ya con tu rival de línea confirmado) llegan aparte: salen de la caché o tardan un par de segundos
+      opggFor(c, m.champ, m.pos, m.rival).then((o) => { if (o && game === g) { g.o = o; m.facts = o.facts; onState({ phase: "game", game: m, advice: g.advice, update: g.update, owned: g.owned, live: g.live, quiet: true }); } }).catch(() => {});
+      return;
     }
     onState({ phase: "game", game: m });
     const list = c ? await itemList(c) : [];
     if (!list.length) return onState({ phase: "game", game: m, error: "sin-items" });
     advising = true;
     try {
-      const { out, kind, cost } = await askJson(SCHEMA, await systemFor(c), buildUser(m));
-      const advice = await withIcons(cleanAdvice(out, list, perks?.names), c);
+      const { advice, kind, cost, own } = await adviceFor(c, m, (quick, facts) => { if (game === g) { g.advice = quick; m.facts = facts; onState({ phase: "game", game: m, advice: quick, quiet: true, tuning: true }); } });
       const error = advice ? "" : kind;
-      log(`partida ${m.champ} vs ${m.rival || "?"} → ${advice ? "consejo listo" : "sin consejo (" + error + ")"}${cost}`);
-      if (game) game.advice = advice;
+      log(`partida ${m.champ} vs ${m.rival || "?"} → ${own ? "consejo listo" : advice ? "la build de OP.GG (" + kind + ")" : "sin consejo (" + error + ")"}${cost}`);
+      if (game !== g) return;
+      g.advice = advice;
+      g.o = (await opggFor(c, m.champ, m.pos, m.rival).catch(() => null)) ?? null; // de la caché
       onState(advice ? { phase: "game", game: m, advice } : { phase: "game", game: m, error });
       // Si falló, se reintenta en 1 min (p. ej. ya volviste a iniciar sesión), hasta 3 veces por partida
       if (!advice && (tries.get(key) ?? 0) < 2) { tries.set(key, (tries.get(key) ?? 0) + 1); setTimeout(() => { if (gameKey === key) gameKey = ""; }, 60_000); }
@@ -494,28 +681,34 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
   }
 
   /** La build se actualiza con la partida: si cambió quién va fuerte, la ventaja de oro o terminaste un ítem, opciones para el próximo. */
-  async function maybeUpdate(c, d, m) {
+  async function maybeUpdate(c, d) {
     if (updating || !game?.advice || !c) return;
     await itemList(c);
-    const idNames = new Map([...info].map(([n, v]) => [v.id, n]));
-    const snap = snapshot(d, idNames);
+    const snap = snapshot(d, itemById);
     if (!snap) return;
-    // Los ítems que ya tienes se marcan en la build aunque no toque recomendar nada
-    if (snap.me.items.join("|") !== game.owned.join("|")) { game.owned = snap.me.items; onState({ phase: "game", game: m, advice: game.advice, update: game.update, owned: game.owned, quiet: true }); }
-    const k = threatKey(snap);
+    const m = game.m, kills = killers(d), live = liveStatus(snap, kills);
+    // Cómo vas y los ítems que ya tienes se pintan aunque no toque recomendar nada (no gasta nada)
+    if (snap.me.items.join("|") !== game.owned.join("|") || JSON.stringify(live) !== JSON.stringify(game.live)) {
+      game.owned = snap.me.items; game.live = live;
+      onState({ phase: "game", game: m, advice: game.advice, update: game.update, owned: game.owned, live, quiet: true });
+    }
+    const k = threatKey(snap, kills);
     if (!lastThreat) { lastThreat = k; return; } // el punto de partida
     if (snap.time < UPDATE_FROM || snap.time - lastUpdateAt < UPDATE_EVERY || updates >= MAX_UPDATES || k === lastThreat) return;
     lastThreat = k; lastUpdateAt = snap.time; updates++; updating = true;
     try {
       const t0 = Date.now();
-      const system = UPDATE_SYSTEM + "\n\n" + catalog(info, "", patch);
-      const { out, kind, cost } = await askJson(UPDATE_SCHEMA, system, buildUpdateUser(m, snap, game.advice.build));
+      const user = buildUpdateUser(m, snap, game.advice.build, kills);
+      const o = game.o;
+      const { out, kind, cost } = o
+        ? await askJson(UPDATE2_SCHEMA, UPDATE2_SYSTEM, user + "\n\n" + opggText(m.champ, o.g, o.r, m.rival, itemById, info, snap.me.items), true)
+        : await askJson(UPDATE_SCHEMA, UPDATE_SYSTEM + "\n\n" + catalog(info, "", patch), user);
       const upd = cleanUpdate(out, items, snap.me.items);
       log(`partida min ${Math.floor(snap.time / 60)} (${k}) → ${upd ? upd.options.map((o) => o.item).join(" / ") : "sin recomendación (" + kind + ")"} en ${Math.round((Date.now() - t0) / 1000)} s${cost}`);
       if (!upd || !game) return;
       const ic = await withIcons(upd, c, upd.options.map((o) => o.item));
       game.update = { ...ic, min: Math.floor(snap.time / 60), n: updates };
-      onState({ phase: "game", game: m, advice: game.advice, update: game.update, owned: game.owned });
+      onState({ phase: "game", game: m, advice: game.advice, update: game.update, owned: game.owned, live: game.live });
     } finally { updating = false; }
   }
   async function tick() {
@@ -547,7 +740,7 @@ function createLol({ ask, onState = () => {}, enabled = () => true, dirs = DIRS,
   };
 }
 
-module.exports = { createLol, parseLockfile, finishedItems, itemInfo, matchup, snapshot, threatKey, cleanUpdate, pickTurn, buildUpdateUser, cleanAdvice, cleanPicks, buildUser, catalog, runeTreeOf, POS_ES };
+module.exports = { createLol, parseLockfile, finishedItems, itemInfo, matchup, snapshot, threatKey, killers, liveStatus, opggText, opggAdvice, pickCandidates, cleanUpdate, pickTurn, buildUpdateUser, cleanAdvice, cleanPicks, buildUser, catalog, runeTreeOf, POS_ES };
 
 // Autoprueba (sin red): `node src/integrations/lol.js`
 if (require.main === module) {
@@ -588,7 +781,32 @@ if (require.main === module) {
   ] };
   const snap = snapshot(live, new Map([[3031, "Filo infinito"], [3006, "Grebas de berserker"]]));
   assert.deepStrictEqual([snap.time, snap.myGold, snap.me.k, snap.me.gold, snap.me.items, snap.enemies[0].gold], [600, 812, 2, 4150, ["Filo infinito"], 4100]);
-  assert.strictEqual(threatKey(snap), "Vayne|parejo|1");
+  assert.strictEqual(threatKey(snap), "Vayne|parejo|1|");
+  // Quién te mata (del registro de asesinatos): torres y súbditos no cuentan; con 3 muertes a manos del mismo, toca otra recomendación
+  const ev = (k, v) => ({ EventName: "ChampionKill", KillerName: k, VictimName: v });
+  const kills = killers({ ...live, events: { Events: [ev("b", "Fede"), ev("c", "Fede"), ev("b", "Fede"), ev("Turret_T2", "Fede"), ev("Fede", "b"), ev("b", "Fede"), { EventName: "DragonKill", KillerName: "b" }] } });
+  assert.deepStrictEqual(kills, [{ champ: "Vayne", n: 3 }, { champ: "Mel", n: 1 }]);
+  assert.strictEqual(threatKey(snap, kills), "Vayne|parejo|1|Vayne");
+  assert.deepStrictEqual(liveStatus(snap, kills), { k: 2, d: 1, a: 3, csMin: 8, diff: 50, killers: kills });
+  assert.ok(buildUpdateUser(m, snap, [], kills).includes("Me han matado: Vayne 3 veces, Mel 1 vez."));
+  // Con OP.GG: la build que más gana sale sola (primer ítem, botas, el resto del núcleo y lo más comprado), con los nombres de TU cliente
+  const og = { wr: 49, play: 2951, core: { ids: [3031, 9001, 9002], play: 1196, wr: 55 }, cores: [{ ids: [3031, 9001], play: 512, wr: 54 }, { ids: [9003, 3031], play: 60, wr: 60 }], boots: [{ ids: [3006], play: 2211, wr: 48 }],
+    items: [{ id: 3031, play: 3000, wr: 51 }, { id: 9003, play: 300, wr: 58 }, { id: 4444, play: 50, wr: 50 }], runes: { primary: ["Cadencia Letal", "A", "B", "C"], secondary: ["D", "E"], play: 978, wr: 46 }, skills: "Q > E > W",
+    lengths: [{ from: 0, wr: 46 }, { from: 25, wr: 50 }], counters: [] };
+  const byId = new Map([[3031, "Filo infinito"], [3006, "Grebas de berserker"], [9001, "Uno"], [9002, "Dos"], [9003, "Tres"]]);
+  const quick = opggAdvice("Kai'Sa", og, byId);
+  assert.deepStrictEqual([quick.build, quick.runes, quick.source], [["Filo infinito", "Grebas de berserker", "Uno", "Dos", "Tres"], "Cadencia Letal · A · B · C · D · E", "opgg"]);
+  assert.strictEqual(opggAdvice("X", { core: null, boots: [], items: [] }, byId), null);
+  const txt = opggText("Kai'Sa", og, { wr: 55, play: 120, lane: "rival", items: [{ id: 9003, wr: 69 }] }, "Vayne", byId, new Map([["Tres", { desc: "hace algo" }], ["Filo infinito", {}], ["Otro", {}]]), ["Filo infinito"]);
+  assert.ok(txt.includes("Build más usada: Filo infinito > Uno > Dos (55 % en 1196 partidas).") && txt.includes("- Tres: 58 % en 300 · hace algo") && txt.includes("ventaja en la línea: la tiene el rival")
+    && txt.includes("0–25 min 46 % · 25+ min 50 %") && txt.includes("Lo que más se compra contra Vayne: Tres 69 %.") && txt.includes("solo si la partida exige algo que no esté arriba): Otro."));
+  assert.ok(!txt.includes("- Filo infinito:")); // lo que ya tienes no se ofrece
+  // Candidatos para elegir: tus más jugados que sirven en el rol y la meta, solo los que puedes elegir
+  const cands = pickCandidates(["Jinx", "Kai'Sa", "Ezreal", "Garen"], [{ name: "Jhin", wr: 52 }, { name: "Jinx", wr: 51 }, { name: "Kai’Sa", wr: 49 }], [{ name: "Kai'Sa", play: 20, wr: 60 }, { name: "Garen", play: 9, wr: 50 }],
+    new Map([["jinx", [{ enemy: "Vayne", wr: 47 }]]]));
+  assert.deepStrictEqual(cands, [{ name: "Kai'Sa", text: "Kai'Sa: gana 49 % en este parche; el jugador lleva 20 partidas con él (60 % de victorias)" }, { name: "Jinx", text: "Jinx: gana 51 % en este parche; contra Vayne gana 47 %" }]);
+  assert.ok(buildPickUser({ pos: "bottom", allies: [], enemies: [], bans: [] }, [], cands).includes("Candidatos (elige SOLO de esta lista):\n- Kai'Sa: gana 49 %"));
+  assert.strictEqual(cleanUpdate({ situation: "s", options: [{ item: "Filo infinito", why: "a" }, { item: "Grebas de berserker", why: "b" }], damage: "pega al tanque", plan: "juega a 30 min", say: "" }, its).plan, "juega a 30 min");
   assert.ok(buildUpdateUser(m, snap, ["Filo infinito"]).includes("- Vayne 6/1/0, nivel 11"));
   // Opciones para el próximo ítem: solo ítems que existen y que no tengas
   assert.deepStrictEqual(cleanUpdate({ situation: "Vayne va fuerte", options: [{ item: "Filo infinito", why: "ya lo tengo" }, { item: "grebas de berserker", why: "velocidad" }, { item: "Inventado", why: "x" }], say: "ojo" }, its, ["Filo infinito"]), null);
