@@ -42,9 +42,9 @@
 
   if (VIEW === "bar") {
     const bar = el("div"); bar.id = "bar";
-    const mid = el("div"); mid.id = "mid";
+    const gl = el("div", "grp"), gr = el("div", "grp"); // los íconos: un grupo, o dos si Nimbo queda en medio
     const sys = el("div"); sys.id = "sys";
-    bar.append(mid, sys);
+    bar.append(gl, gr, sys);
     root.append(bar);
 
     const start = el("button", "tk"); start.id = "start"; start.type = "button";
@@ -52,12 +52,31 @@
     start.append(Object.assign(el("img"), { src: "/assets/icon.png", alt: "Nimbo" }));
     start.onclick = () => api.start();
 
+    // Nimbo vive dentro de la barra (slot = su ventana). Si el grupo centrado le cae encima, los íconos se reparten a sus dos lados.
+    const UNIT = 44;
+    let slot = null, buttons = [start];
+    function place() {
+      const n = buttons.length, width = bar.clientWidth, sysL = width - sys.offsetWidth - 8;
+      let left = buttons, right = [], lx = Math.max(8, Math.round((width - n * UNIT) / 2)), rx = 0;
+      if (slot && lx + n * UNIT > slot.x - 4 && lx < slot.x + slot.w + 4) {
+        const end = slot.x + slot.w;
+        const cl = Math.max(0, Math.floor((slot.x - 12) / UNIT)), cr = Math.max(0, Math.floor((sysL - end - 4) / UNIT));
+        const k = Math.max(Math.max(0, n - cr), Math.min(cl, Math.round((n * cl) / Math.max(1, cl + cr))));
+        left = buttons.slice(0, Math.min(k, cl)); right = buttons.slice(left.length, left.length + cr); // ponytail: si no caben todos, los últimos no salen (mover a Nimbo a un lado)
+        lx = slot.x - 4 - left.length * UNIT; rx = end + 4;
+      }
+      gl.replaceChildren(...left); gr.replaceChildren(...right);
+      gl.style.left = lx + "px"; gr.style.left = rx + "px";
+    }
+    addEventListener("resize", place);
+    api?.onSlot?.((s) => { slot = s && Number.isFinite(s.x) && Number.isFinite(s.w) ? s : null; place(); });
+
     let lastKey = "";
     function renderTasks() {
       const key = tasks.map((a) => a.key + a.fg + a.min + !!a.attn + !!a.icon + a.windows.length).join("|");
-      if (key === lastKey && mid.childElementCount) return;
+      if (key === lastKey && buttons.length > 1) return;
       lastKey = key;
-      mid.replaceChildren(start, ...tasks.map((a) => {
+      buttons = [start, ...tasks.map((a) => {
         const b = el("button", `tk${a.windows.length ? " run" : ""}${a.fg ? " fg" : ""}${a.attn ? " attn" : ""}`);
         b.type = "button";
         b.title = taskTitle(a);
@@ -65,7 +84,8 @@
         b.onclick = () => taskClick(a);
         b.oncontextmenu = (e) => { e.preventDefault(); api.taskMenu(a.key); };
         return b;
-      }));
+      })];
+      place();
     }
 
     // A la derecha, como en Windows: flecha (íconos del sistema), internet + sonido + batería (ajustes rápidos) y la hora
@@ -109,6 +129,7 @@
     }
     tick(); setInterval(tick, 5000);
     sys.append(peek, quick, clock);
+    if (DEMO && P.get("slot")) slot = { x: Number(P.get("slot")), w: 300 };
 
     renderTasks();
     api?.onTasks((list) => { tasks = Array.isArray(list) ? list : []; renderTasks(); });

@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("bar", {
   onTasks: (fn) => ipcRenderer.on("bar-tasks", (_e, list) => fn(list)), // anclados y abiertos
+  onSlot: (fn) => ipcRenderer.on("bar-slot", (_e, s) => fn(s)), // dónde está Nimbo dentro de la barra
   onApps: (fn) => ipcRenderer.on("bar-apps", (_e, list) => fn(list)), // todos tus programas (menú de inicio)
   onOpen: (fn) => ipcRenderer.on("bar-open", () => fn()), // el menú de inicio volvió a abrirse
   start: () => ipcRenderer.send("bar-start"), // abrir o cerrar el menú de inicio

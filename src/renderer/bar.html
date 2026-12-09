@@ -15,9 +15,11 @@
   img { -webkit-user-drag: none; }
 
   /* --- La barra --- */
-  body.bar { background: var(--bg); border-top: 1px solid var(--line); box-sizing: border-box; }
-  #bar { position: relative; height: 100%; display: flex; align-items: center; justify-content: center; }
-  #mid { display: flex; align-items: center; gap: 4px; max-width: calc(100% - 420px); overflow: hidden; }
+  /* Negra como la isla de Nimbo, que vive dentro de ella: los dos se ven como una sola pieza */
+  body.bar { background: #000; color: #fff; --fg: #fff; --dim: rgba(255, 255, 255, 0.62); --hover: rgba(255, 255, 255, 0.11); --press: rgba(255, 255, 255, 0.06); }
+  body.bar #root { height: 100%; }
+  #bar { position: relative; height: 100%; }
+  .grp { position: absolute; top: 0; height: 100%; display: flex; align-items: center; gap: 4px; transition: left 0.3s cubic-bezier(0.3, 1, 0.4, 1); }
   .tk { position: relative; flex: none; width: 40px; height: 40px; border-radius: 4px; display: grid; place-items: center; transition: background 0.12s; }
   .tk:hover { background: var(--hover); }
   .tk:active { background: var(--press); }

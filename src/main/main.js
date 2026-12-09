@@ -425,7 +425,8 @@ function dockBounds() {
   const w = px(W + extraW()), h = px(winH), sideW = px(SIDE_W + extraW()), floatW = px(FLOAT_W + extraW()), floatH = px(FLOAT_H + extraH());
   const rowX = () => Math.round(a.x + d.pos * (a.width - w) + (d.pos <= 0.03 ? -px(14) : d.pos >= 0.97 ? px(14) : 0));
   if (d.edge === "top") return { x: rowX(), y: a.y, width: w, height: h };
-  if (d.edge === "bottom") return { x: rowX(), y: a.y + a.height - h, width: w, height: h };
+  // Con la barra de Nimbo puesta la isla vive DENTRO de ella: pegada al borde de la pantalla (la franja de la barra ya no es área de trabajo)
+  if (d.edge === "bottom") { const s = taskbar.on() ? displayOf(d).bounds : a; return { x: rowX(), y: s.y + s.height - h, width: w, height: h }; }
   const sideH = Math.min(px(SIDE_H + extraH()), a.height);
   if (d.edge === "left") return { x: a.x, y: Math.round(a.y + d.pos * (a.height - sideH)), width: sideW, height: sideH };
   if (d.edge === "right") return { x: a.x + a.width - sideW, y: Math.round(a.y + d.pos * (a.height - sideH)), width: sideW, height: sideH };
@@ -451,6 +452,7 @@ function placeWindow() {
   const { workArea: a } = screen.getPrimaryDisplay();
   if (!mini) {
     win.setBounds(dockBounds());
+    taskbar.setSlot(win.getBounds()); // los íconos de la barra le hacen campo a Nimbo
     return;
   }
   const [v, h] = corner.split("-");
@@ -1404,6 +1406,7 @@ const taskbar = createTaskbar({
   display: () => displayOf(dockState()),
   active: () => process.platform === "win32" && prefs.taskbarMode === true && dockState().edge === "bottom" && !mini,
   iconOf, launch: launchPin,
+  onShow: () => { if (win && !win.isDestroyed()) win.moveTop(); }, // Nimbo va encima de su barra
   onLayout: () => {
     W = prefs.taskbarMode === true && !taskbar.on() ? 640 : 440;
     if (win && !win.isDestroyed()) placeWindow();

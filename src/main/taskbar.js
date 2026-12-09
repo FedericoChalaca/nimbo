@@ -19,8 +19,9 @@ const POP_W = 620, POP_H = 700;
  * @param launch   ({ lnk } | { aumid }) => abre el programa
  * @param onLayout () => la barra apareció o se fue (Nimbo se reacomoda y reparte la lista de programas)
  */
-function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout = () => {} }) {
+function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout = () => {}, onShow = () => {} }) {
   let bar = null, pop = null, on = false;
+  let slot = null; // dónde está Nimbo dentro de la barra: { x, w } desde su borde izquierdo
   let tasks = [], st = { tray: false, full: false };
   let apps = [], appsAt = 0, loading = null;
   const alive = (w) => w && !w.isDestroyed();
@@ -32,7 +33,7 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
   function show() {
     if (!alive(bar)) return;
     const visible = on && !st.tray && !st.full;
-    if (visible && !bar.isVisible()) bar.showInactive();
+    if (visible && !bar.isVisible()) { bar.showInactive(); onShow(); }
     if (!visible && bar.isVisible()) bar.hide();
     if (!visible && alive(pop) && pop.isVisible()) pop.hide();
   }
@@ -45,7 +46,7 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
       webPreferences: prefsFor(),
     });
     lock(bar);
-    bar.webContents.on("did-finish-load", () => bar.webContents.send("bar-tasks", tasks));
+    bar.webContents.on("did-finish-load", () => { bar.webContents.send("bar-slot", slot); bar.webContents.send("bar-tasks", tasks); });
     bar.once("ready-to-show", show);
     // Si la página no cargó (0.9.56: se pedía antes de que Nimbo sirviera sus archivos y la barra salía vacía), se reintenta
     bar.webContents.on("did-fail-load", (_e, code, _d, _u, mainFrame) => { if (mainFrame && code !== -3) setTimeout(() => { if (alive(bar)) bar.loadURL(url("bar")); }, 1000); });
@@ -114,9 +115,16 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
         if (alive(pop)) pop.destroy();
         if (alive(bar)) bar.destroy();
       }
-      if (want !== on) { on = want; show(); onLayout(); } else show();
+      if (want !== on) { on = want; if (!on) slot = null; show(); onLayout(); } else show();
     },
     on: () => on,
+    /** La isla de Nimbo vive dentro de la barra: los íconos se reparten a sus lados. b = los bordes de su ventana. */
+    setSlot(b) {
+      const next = on && b ? { x: b.x - barRect().x, w: b.width } : null;
+      if (JSON.stringify(next) === JSON.stringify(slot)) return;
+      slot = next;
+      if (alive(bar) && !bar.webContents.isLoading()) bar.webContents.send("bar-slot", slot);
+    },
     setTasks(list) { tasks = list; for (const w of [bar, pop]) if (alive(w) && !w.webContents.isLoading()) w.webContents.send("bar-tasks", list); },
     /** Lo que avisa ventanas.cs: la barra de Windows a la vista o algo a pantalla completa → la de Nimbo se esconde. */
     setState(s) { st = { tray: !!s?.tray, full: !!s?.full }; show(); },
