@@ -1409,7 +1409,7 @@ const taskbar = createTaskbar({
   helper: windows,
   display: () => displayOf(dockState()),
   active: () => process.platform === "win32" && prefs.taskbarMode === true && dockState().edge === "bottom" && !mini,
-  iconOf, launch: launchPin,
+  iconOf, launch: launchPin, log: barraLog,
   onShow: () => { if (win && !win.isDestroyed()) win.moveTop(); }, // Nimbo va encima de su barra
   onLayout: () => {
     W = prefs.taskbarMode === true && !taskbar.on() ? 640 : 440;
