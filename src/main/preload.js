@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld("nimbo", {
   onDock: (fn) => ipcRenderer.on("dock", (_e, edge) => fn(String(edge))), // top · bottom · left · right · float
   onDragSnap: (fn) => ipcRenderer.on("drag-snap", (_e, edge) => fn(String(edge))), // arrastrando: el borde donde se pegaría ("" = flotando)
   dragStart: (d) => ipcRenderer.send("drag-start", d),
+  slideStart: (d) => ipcRenderer.send("slide-start", d), // dentro de la barra de Nimbo: pasearse de lado ({ left, width } de la isla en la ventana)
+  onInBar: (fn) => ipcRenderer.on("in-bar", (_e, on) => fn(on === true)),
   dragEnd: () => ipcRenderer.send("drag-end"),
   onDragAbort: (fn) => ipcRenderer.on("drag-abort", () => fn()),
   onWhatsapp: (fn) => ipcRenderer.on("whatsapp", (_e, d, alert) => fn(d, alert)),

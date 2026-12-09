@@ -2802,6 +2802,9 @@ api.onDragSnap((e) => root.classList.toggle("snap-hint", !!e));
 let dragDown = null; // { x, id } desde que se presiona
 let dragging = false;
 let peeling = false; // jalándolo pero aún con retención
+// Dentro de la barra de tareas de Nimbo: de lado se pasea por la barra sin despegarse; solo jalándolo hacia ARRIBA se resiste y se despega.
+let inBar = false, sliding = false;
+api.onInBar((on) => { inBar = on; });
 const PEEL = 64; // píxeles de resistencia antes de despegarse
 let suppressClick = false;
 let lean = 0, leanTarget = 0, leanRaf = 0, lastDragX = 0;
@@ -2825,7 +2828,7 @@ function leanLoop() {
   islandEl.style.setProperty("--trail", Math.min(Math.abs(lean) / 10, 1).toFixed(2));
   islandEl.style.setProperty("--trail-dir", lean > 0 ? "90deg" : "270deg");
   Jarvis.look(-lean * 40, 0);
-  leanRaf = dragging ? requestAnimationFrame(leanLoop) : 0;
+  leanRaf = dragging || sliding ? requestAnimationFrame(leanLoop) : 0;
 }
 wrap.addEventListener("pointerdown", (e) => {
   const musicGrab = musicMode && !e.target.closest("button, input, .ll, .pbar, .lyr, .vcap, .ltop, .lguide, .llist");
@@ -2839,6 +2842,30 @@ wrap.addEventListener("pointermove", (e) => {
   // Retención: al principio Nimbo se resiste: sigue al cursor un poquito y se estira, como pegado al borde. Pasados PEEL px se suelta
   // de golpe (con rebote); si sueltas antes, regresa como resorte. Menos de 6 px sigue siendo un clic.
   const pdx = e.screenX - dragDown.x, pdy = e.screenY - dragDown.y, pd = Math.hypot(pdx, pdy);
+  if (inBar && edge === "bottom" && !dragging) {
+    const up = Math.max(0, -pdy);
+    if (up <= PEEL) {
+      if (!sliding && Math.abs(pdx) > 6) {
+        sliding = true;
+        if (!wrap.hasPointerCapture(dragDown.id)) wrap.setPointerCapture(dragDown.id);
+        const r = wrap.getBoundingClientRect();
+        api.slideStart({ left: r.left, width: r.width });
+        lastDragX = e.screenX;
+        if (!leanRaf) leanLoop();
+      }
+      if (sliding) { leanTarget = Math.max(-16, Math.min(16, (e.screenX - lastDragX) * 1.3)); lastDragX = e.screenX; }
+      // Hacia arriba se queda pegado a la barra y se estira (más cuanto más cerca de soltarse)
+      if (up > 6) {
+        if (!peeling) { peeling = true; if (!wrap.hasPointerCapture(dragDown.id)) wrap.setPointerCapture(dragDown.id); }
+        const k = up / PEEL;
+        for (const el of lump()) el.getAnimations().forEach((a) => a.cancel());
+        lumpStyle("translate", `0px ${(-up * 0.28).toFixed(1)}px`);
+        lumpStyle("scale", `${(1 - k * 0.06).toFixed(3)} ${(1 + k * 0.14).toFixed(3)}`);
+      } else if (peeling) { peeling = false; lumpStyle("translate", ""); lumpStyle("scale", ""); }
+      return;
+    }
+    sliding = false; // rompió la resistencia: se despega como siempre (lo que sigue)
+  }
   if (!dragging && pd > 6 && pd <= PEEL) {
     if (!peeling) { peeling = true; wrap.setPointerCapture(dragDown.id); }
     const k = Math.min(1, pd / PEEL);
@@ -2866,7 +2893,7 @@ wrap.addEventListener("pointermove", (e) => {
     renderTasks();
     relayout();
     lastDragX = e.screenX;
-    leanLoop();
+    if (!leanRaf) leanLoop();
   }
   if (dragging) {
     // Se inclina en contra del movimiento, como si lo llevaras colgando.
@@ -2875,6 +2902,15 @@ wrap.addEventListener("pointermove", (e) => {
   }
 });
 function endDrag() {
+  if (sliding) {
+    // Lo soltaste en la barra: se queda ahí, con un rebotico
+    sliding = false;
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 250);
+    api.dragEnd();
+    charEl.style.removeProperty("--lean");
+    if (!peeling) lumpAnimate([{ transform: "scale(1.05, .93)" }, { transform: "scale(.98, 1.04)" }, { transform: "scale(1)" }], { duration: 320, easing: "cubic-bezier(.3, 1.4, .5, 1)" });
+  }
   if (peeling && !dragging) {
     // No alcanzó a despegarse: regresa al sitio con un rebote de resorte, y el clic que llega tras soltar no abre nada.
     peeling = false;

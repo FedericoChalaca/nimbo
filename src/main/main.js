@@ -143,6 +143,7 @@ function createWindow() {
     win.webContents.send("wake-on", prefs.wakeWord === true && !mini);
     win.webContents.send("dock", dockState().edge);
     win.webContents.send("anchor", dockState().pos);
+    win.webContents.send("in-bar", taskbar.on());
     if (mini) win.webContents.send("mini", true); // tras recargar (cambio de idioma)
     if (plan) win.webContents.send("plan", planView(false)); // idem: la página recargada vuelve a tener el plan
     win.webContents.send("name", String(prefs.name ?? ""));
@@ -170,6 +171,13 @@ function createWindow() {
       win.webContents.send("drag-abort");
     }
     if (resizing) return; // lo lleva su propio reloj (stepResize, cada 16 ms)
+    if (drag?.slide) {
+      // Paseándolo por la barra de Nimbo: solo de lado, sin salirse de la pantalla; los íconos de la barra le van haciendo campo
+      const s = displayOf(dockState()).bounds;
+      const wx = Math.round(Math.min(s.x + s.width - drag.iw - drag.il, Math.max(s.x - drag.il, p.x - drag.gx)));
+      if (wx !== b.x) { win.setBounds({ x: wx, y: drag.y, width: drag.w, height: drag.h }); taskbar.setSlot(win.getBounds()); }
+      return;
+    }
     if (drag) {
       // Arrastrando, la ventana entera (la isla con sus franjas) viaja pegada al cursor, en cualquier pantalla, sin cambiar de forma;
       // cerca de un borde, la página muestra que se va a pegar ahí. Solo al soltar se decide dónde queda.
@@ -200,9 +208,19 @@ function createWindow() {
 // Arrastrar a Nimbo por el borde superior: la página avisa cuándo empieza (con el ancho de
 // la isla y el punto de agarre) y cuándo termina; el bucle del cursor mueve la ventana.
 let drag = null;
+// Dentro de la barra de Nimbo se pasea de lado sin despegarse (la página manda dónde está la isla dentro de la ventana y cuánto mide,
+// en sus px); jalándolo hacia arriba la página pide el arrastre de siempre (drag-start) y se despega.
+ipcMain.on("slide-start", (_e, d) => {
+  if (mini || drag || !taskbar.on() || dockState().edge !== "bottom" || ![d?.left, d?.width].every(Number.isFinite)) return;
+  const wb = win.getBounds(), cur = screen.getCursorScreenPoint();
+  windows.watchLeft();
+  drag = { since: Date.now(), slide: true, snap: "bottom", gx: cur.x - wb.x, gy: cur.y - wb.y, w: wb.width, h: wb.height, y: wb.y, il: px(d.left), iw: px(d.width) };
+  win.setIgnoreMouseEvents(false);
+});
 ipcMain.on("drag-start", (_e, d) => {
   if (mini) return;
   const wb = win.getBounds(), cur = screen.getCursorScreenPoint();
+  if (drag?.slide) d = null; // venía paseándose: queda agarrado de donde lo llevas (el punto del clic ya no está bajo el mouse)
   windows.watchLeft(); // red de seguridad: el botón izquierdo de verdad (si la página pierde el "soltar", igual se suelta)
   // gx/gy = dónde va el mouse dentro de la ventana. Arranca donde está ahora (pasada la resistencia) y se va acercando (tx/ty) al punto donde
   // hiciste clic: así Nimbo vuelve a quedar agarrado justo de ahí, con un tirón suave y no de golpe.
@@ -215,6 +233,18 @@ ipcMain.on("drag-start", (_e, d) => {
 ipcMain.on("drag-end", () => finishDrag(false));
 function finishDrag(fromHelper) {
   if (!drag) return;
+  if (drag.slide) {
+    // Se queda donde lo soltaste: la posición a lo largo de la barra (0…1) con la que la isla cae justo ahí
+    const b = win.getBounds(), a = displayOf(dockState()).workArea, { il, iw } = drag;
+    drag = null;
+    const f = (b.x + il - a.x - px(14)) / Math.max(1, a.width - px(28) - iw);
+    prefs.dock = { ...dockState(), pos: f < 0.03 ? 0 : f > 0.97 ? 1 : f };
+    savePrefs();
+    placeWindow();
+    win.webContents.send("anchor", dockState().pos);
+    if (fromHelper) win.webContents.send("drag-abort");
+    return;
+  }
   drag = null;
   const p = screen.getCursorScreenPoint();
   const disp = screen.getDisplayNearestPoint(p);
@@ -1245,8 +1275,27 @@ app.whenReady().then(() => { syncWake(); powerMonitor.on("resume", () => { if (p
 const iconCache = new Map(); // ruta del programa → data: URL de su ícono (32 px)
 async function iconOf(file) {
   if (!file) return "";
-  if (!iconCache.has(file)) iconCache.set(file, (async () => (await storeLogo(file)) || app.getFileIcon(file, { size: "normal" }).then((i) => (i.isEmpty() ? "" : i.toDataURL())).catch(() => ""))());
+  // De una app de la Tienda solo sirve su logo: el «ícono» de su AppxManifest.xml es el de los archivos .xml (el de Edge)
+  if (!iconCache.has(file)) iconCache.set(file, (async () => (await storeLogo(file)) || (/\\AppxManifest\.xml$/i.test(file) ? "" : app.getFileIcon(file, { size: "normal" }).then((i) => (i.isEmpty() ? "" : i.toDataURL())).catch(() => "")))());
   return iconCache.get(file);
+}
+// Cuando una app de la Tienda se actualiza, su carpeta cambia (lleva la versión en el nombre) y la que Nimbo tenía guardada deja de existir
+// (0.9.62: Apple Music, Xbox y Claude salían con el logo de Edge). Se le pregunta a Windows dónde quedó y se corrige el anclado.
+const packageDirs = new Map(); // nombre del paquete → su carpeta de ahora
+function packageDir(old) {
+  const name = path.basename(old).split("_")[0];
+  if (!/^[A-Za-z0-9.-]+$/.test(name)) return Promise.resolve("");
+  if (!packageDirs.has(name)) packageDirs.set(name, new Promise((resolve) => {
+    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-AppxPackage -Name '${name}' | Select-Object -First 1).InstallLocation`], { windowsHide: true, timeout: 30_000 }, (err, out) => {
+      const dir = err ? "" : String(out ?? "").trim();
+      if (!/\\WindowsApps\\[^\\]+$/i.test(dir)) return resolve("");
+      let fixed = false;
+      for (const p of Array.isArray(prefs.taskbarPins) ? prefs.taskbarPins : []) if (typeof p.path === "string" && p.path.toLowerCase().startsWith(old.toLowerCase() + "\\")) { p.path = path.join(dir, "AppxManifest.xml"); fixed = true; }
+      if (fixed) savePrefs();
+      resolve(dir);
+    });
+  }));
+  return packageDirs.get(name);
 }
 // Apps de la Tienda (C:\Program Files\WindowsApps\<paquete>\…): el .exe suele traer un ícono genérico; su logo de verdad está en el
 // AppxManifest.xml del paquete (Square44x44Logo), en varios tamaños: se usa el más cercano a 48 px.
@@ -1254,6 +1303,8 @@ async function storeLogo(file) {
   const m = /^(.*\\WindowsApps\\[^\\]+)\\/i.exec(file);
   if (!m) return "";
   try {
+    if (!fs.existsSync(m[1])) m[1] = await packageDir(m[1]);
+    if (!m[1]) return "";
     const manifest = await fs.promises.readFile(path.join(m[1], "AppxManifest.xml"), "utf8");
     const rel = /Square44x44Logo="([^"]+)"/.exec(manifest)?.[1] ?? /<Logo>([^<]+)<\/Logo>/.exec(manifest)?.[1];
     if (!rel) return "";
@@ -1413,7 +1464,7 @@ const taskbar = createTaskbar({
   onShow: () => { if (win && !win.isDestroyed()) win.moveTop(); }, // Nimbo va encima de su barra
   onLayout: () => {
     W = prefs.taskbarMode === true && !taskbar.on() ? 640 : 440;
-    if (win && !win.isDestroyed()) placeWindow();
+    if (win && !win.isDestroyed()) { placeWindow(); win.webContents.send("in-bar", taskbar.on()); }
     sendTasks();
   },
 });
