@@ -1411,7 +1411,7 @@ const taskbar = createTaskbar({
   },
 });
 app.whenReady().then(() => {
-  taskbar.sync();
+  // (La primera vez se pone más abajo, después de serveAppFiles(): antes su página no se puede cargar.)
   // Cambió una pantalla o su área de trabajo (p. ej. la franja de la barra ya quedó reservada): todo vuelve a su sitio
   screen.on("display-metrics-changed", () => { taskbar.sync(); if (win && !win.isDestroyed()) placeWindow(); });
 });
@@ -2118,6 +2118,7 @@ app.whenReady().then(() => {
   serveAppFiles();
   createWindow();
   createTray();
+  taskbar.sync(); // la barra de Nimbo, si toca
   globalShortcut.register(MINI_SHORTCUT, () => setMini(!mini));
   globalShortcut.register(ASK_SHORTCUT, () => { if (mini) setMini(false); win.webContents.send("quick-ask"); });
   setTimeout(pollGithub, 8000);

@@ -47,6 +47,8 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
     lock(bar);
     bar.webContents.on("did-finish-load", () => bar.webContents.send("bar-tasks", tasks));
     bar.once("ready-to-show", show);
+    // Si la página no cargó (0.9.56: se pedía antes de que Nimbo sirviera sus archivos y la barra salía vacía), se reintenta
+    bar.webContents.on("did-fail-load", (_e, code, _d, _u, mainFrame) => { if (mainFrame && code !== -3) setTimeout(() => { if (alive(bar)) bar.loadURL(url("bar")); }, 1000); });
     bar.on("closed", () => { bar = null; });
     bar.loadURL(url("bar"));
     loadApps(); // que el menú de inicio ya tenga la lista cuando lo abras
