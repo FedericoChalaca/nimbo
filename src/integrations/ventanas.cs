@@ -3,6 +3,10 @@
 // Escribe una línea JSON con la lista cada vez que cambia: [{"h":"123","t":"título","p":"C:\\ruta.exe","d":"descripción","m":false,"f":true}]
 // ("x":true = esa ventana pide atención: su botón estaría parpadeando en naranja en la barra de Windows)
 // Lee órdenes por la entrada estándar: focus <h> · min <h> · close <h> · autohide 1|0 · state
+// La barra de Nimbo (cuando Nimbo está abajo y hace de barra de tareas): appbar <izq> <arriba> <der> <abajo> le reserva ese espacio a
+// Windows (las ventanas maximizadas no lo tapan; con 0 0 0 0 se devuelve) · peek = mostrar un momento la barra de Windows (íconos del
+// sistema) · vk <173|174|175> = silencio, bajar, subir volumen · win <65|78> = Win+A (ajustes rápidos) o Win+N (calendario).
+// Con la barra de Nimbo puesta avisa {"barst":N}: 1 = la barra de Windows está a la vista, 2 = hay algo a pantalla completa.
 // Argumentos: el id del proceso de Nimbo (si Nimbo deja de existir, este programa se cierra solo) y "hide": esconder la barra de Windows
 // mientras corre. El auto-ocultar de Windows NO basta: con un botón parpadeando (WhatsApp, Brave pidiendo atención) la barra se queda
 // a la vista. Así que se esconde de verdad y solo sale con el mouse en el borde de abajo (o con Inicio abierto); al salir se devuelve.
@@ -65,6 +69,7 @@ static class Ventanas {
     readonly uint msg = RegisterWindowMessage("SHELLHOOK"); // antes de crear la ventana (con 0 se confundiría con WM_NULL)
     public ShellHook() { CreateHandle(new System.Windows.Forms.CreateParams()); RegisterShellHookWindow(Handle); }
     protected override void WndProc(ref System.Windows.Forms.Message m) {
+      if (barOn && (uint)m.Msg == barMsg && m.WParam.ToInt32() == 1) SetBar(barRect); // ABN_POSCHANGED: otra barra se movió, se reacomoda
       if (msg != 0 && (uint)m.Msg == msg) {
         int code = m.WParam.ToInt32();
         long h = m.LParam.ToInt64();
@@ -85,7 +90,33 @@ static class Ventanas {
   [StructLayout(LayoutKind.Sequential)]
   struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public int left, top, right, bottom; public IntPtr lParam; }
   [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
-  const uint ABM_GETSTATE = 4, ABM_SETSTATE = 10;
+  const uint ABM_GETSTATE = 4, ABM_SETSTATE = 10, ABM_NEW = 0, ABM_REMOVE = 1, ABM_QUERYPOS = 2, ABM_SETPOS = 3;
+
+  // --- La barra de Nimbo: se le reserva su franja de abajo (appbar), con la ventana escondida de este programa como dueña.
+  // Si este programa termina, Windows devuelve el espacio solo.
+  static volatile bool barOn = false;
+  static RECT barRect;
+  static DateTime peekUntil = DateTime.MinValue;
+  static readonly uint barMsg = RegisterWindowMessage("NimboAppBar");
+  static void SetBar(RECT r) {
+    for (int i = 0; hook == null && i < 40; i++) Thread.Sleep(50); // la ventana se crea en otro hilo al arrancar
+    if (hook == null) return;
+    var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(typeof(APPBARDATA)); d.hWnd = hook.Handle;
+    if (r.r <= r.l || r.b <= r.t) { if (barOn) { barOn = false; SHAppBarMessage(ABM_REMOVE, ref d); } return; }
+    if (!barOn) { d.uCallbackMessage = barMsg; SHAppBarMessage(ABM_NEW, ref d); barOn = true; barState = -1; }
+    barRect = r;
+    d.uEdge = 3; // ABE_BOTTOM
+    d.left = r.l; d.top = r.t; d.right = r.r; d.bottom = r.b;
+    SHAppBarMessage(ABM_QUERYPOS, ref d);
+    d.top = d.bottom - (r.b - r.t);
+    SHAppBarMessage(ABM_SETPOS, ref d);
+  }
+  static int barState = -1;
+  static void Key(byte vk, bool win) {
+    if (win) keybd_event(0x5B, 0, 0, UIntPtr.Zero);
+    keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero);
+    if (win) keybd_event(0x5B, 0, 2, UIntPtr.Zero);
+  }
 
   const int GWL_EXSTYLE = -20;
   const int WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000;
@@ -261,23 +292,38 @@ static class Ventanas {
       POINT p; GetCursorPos(out p);
       IntPtr fg = GetForegroundWindow();
       IntPtr fgMon = SHELL.Contains(ClassOf(fg)) ? MonitorFromWindow(fg, 2) : IntPtr.Zero;
+      bool anyTray = false;
       foreach (var t in Trays()) {
         IntPtr mon = MonitorFromWindow(t, 2);
         var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
         if (!GetMonitorInfo(mon, ref mi)) continue;
         RECT r; GetWindowRect(t, out r);
-        bool edge = p.x >= mi.mon.l && p.x < mi.mon.r && p.y >= mi.mon.b - 2 && p.y < mi.mon.b;
+        // Con la barra de Nimbo puesta el borde de abajo es suyo: la de Windows solo sale con Inicio o con "peek"
+        bool edge = !barOn && p.x >= mi.mon.l && p.x < mi.mon.r && p.y >= mi.mon.b - 2 && p.y < mi.mon.b;
+        if (DateTime.UtcNow < peekUntil) near[t] = DateTime.UtcNow;
         bool onBar = IsWindowVisible(t) && p.x >= r.l && p.x < r.r && p.y >= r.t && p.y < r.b;
         if (edge || onBar || mon == fgMon) near[t] = DateTime.UtcNow;
         DateTime last;
         bool keep = near.TryGetValue(t, out last) && (DateTime.UtcNow - last).TotalMilliseconds < 700;
         if (quitting) break;
         if (keep != IsWindowVisible(t)) ShowWindow(t, keep ? SW_SHOWNA : SW_HIDE);
+        anyTray |= keep;
+      }
+      if (barOn) {
+        // ¿Hay algo a pantalla completa al frente (un juego, un video)? Ahí la barra de Nimbo se quita, como la de Windows.
+        bool full = false;
+        string fc = ClassOf(fg);
+        if (fg != IntPtr.Zero && fc != "Progman" && fc != "WorkerW" && fc != "Shell_TrayWnd" && !SHELL.Contains(fc)) {
+          var fm = new MONITORINFO(); fm.cbSize = Marshal.SizeOf(typeof(MONITORINFO)); RECT fr;
+          if (GetMonitorInfo(MonitorFromWindow(fg, 2), ref fm) && GetWindowRect(fg, out fr)) full = fr.l <= fm.mon.l + 2 && fr.t <= fm.mon.t + 2 && fr.r >= fm.mon.r - 2 && fr.b >= fm.mon.b - 2;
+        }
+        int st = (anyTray ? 1 : 0) | (full ? 2 : 0); // ponytail: con dos pantallas cuenta la barra de Windows de cualquiera
+        if (st != barState) { barState = st; Say("{\"barst\":" + st + "}"); }
       }
       Thread.Sleep(150);
     }
   }
-  static void Quit() { quitting = true; Thread.Sleep(200); ShowTrays(); Environment.Exit(0); }
+  static void Quit() { quitting = true; try { SetBar(new RECT()); } catch { } Thread.Sleep(200); ShowTrays(); Environment.Exit(0); }
 
   static void Main(string[] args) {
     parent = args.Length > 0 ? int.Parse(args[0]) : 0;
@@ -298,6 +344,10 @@ static class Ventanas {
             case "close": if (IsWindow(h) && IsAppWindow(h)) PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); break;
             case "autohide": SetAutoHide(parts.Length > 1 && parts[1] == "1"); Say("{\"autohide\":" + AutoHide() + "}"); break;
             case "state": Say("{\"autohide\":" + AutoHide() + "}"); break;
+            case "appbar": if (parts.Length == 5) { var br = new RECT(); br.l = int.Parse(parts[1]); br.t = int.Parse(parts[2]); br.r = int.Parse(parts[3]); br.b = int.Parse(parts[4]); SetBar(br); } break;
+            case "peek": peekUntil = DateTime.UtcNow.AddSeconds(5); break;
+            case "vk": { long k = h.ToInt64(); if (k >= 173 && k <= 175) Key((byte)k, false); } break;
+            case "win": { long k = h.ToInt64(); if (k == 65 || k == 78) Key((byte)k, true); } break;
             // Vigila el botón izquierdo del mouse hasta que lo suelten (mientras arrastran a Nimbo): lo avisa una sola vez.
             case "watchlb": if (!watching) { watching = true; new Thread(() => { Thread.Sleep(150); while ((GetAsyncKeyState(0x01) & 0x8000) != 0 && !quitting) Thread.Sleep(15); watching = false; Say("{\"lb\":0}"); }) { IsBackground = true }.Start(); } break;
           }

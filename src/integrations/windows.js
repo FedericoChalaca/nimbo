@@ -37,6 +37,7 @@ function parseLine(line) {
   if (o && (o.autohide === 0 || o.autohide === 1)) return { autohide: o.autohide };
   if (o?.lb === 0) return { leftUp: true }; // soltaron el botón izquierdo del mouse (lo avisa el programa mientras se arrastra a Nimbo)
   if (o?.hello === 1) return { hello: true };
+  if (Number.isInteger(o?.barst) && o.barst >= 0 && o.barst <= 3) return { bar: { tray: !!(o.barst & 1), full: !!(o.barst & 2) } }; // la barra de Nimbo: ¿se ve la de Windows? ¿hay pantalla completa?
   return null;
 }
 
@@ -67,7 +68,8 @@ function groupApps(windows, order) {
  * @param onAutoHide (0|1) => estado de la barra de Windows
  * @param hide     esconder la barra de Windows mientras el programa corre (vuelve sola al apagarlo, aunque Nimbo se cierre de golpe)
  */
-function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => {}, onLeftUp = () => {}, log = () => {}, hide = false, platform = process.platform }) {
+function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => {}, onLeftUp = () => {}, onBar = () => {}, log = () => {}, hide = false, platform = process.platform }) {
+  let bar = null; // la franja reservada para la barra de Nimbo (píxeles reales); se vuelve a pedir si el programa se relanza
   let child = null;
   let want = false;
   let restart = 0;
@@ -86,6 +88,8 @@ function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => 
     try { child = spawn(exe, hide ? [String(process.pid), "hide"] : [String(process.pid)], { windowsHide: true, detached: true }); }
     catch (e) { log("spawn falló: " + e.message); child = null; fails++; return later(Math.min(15_000, 1000 * 2 ** fails)); } // un fallo al lanzar NO puede dejar a Nimbo sin barra
     log(`lector lanzado (pid ${child.pid})`);
+    if (bar) child.stdin.write(`appbar ${bar.join(" ")}
+`);
     let buf = "";
     child.stdout.on("data", (d) => {
       buf += d;
@@ -96,6 +100,7 @@ function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => 
         if (ev?.windows) { fails = 0; everListed = true; last = ev.windows; onApps(groupApps(ev.windows, order)); }
         if (ev && "autohide" in ev) onAutoHide(ev.autohide);
         if (ev?.leftUp) onLeftUp();
+        if (ev?.bar) onBar(ev.bar);
       }
     });
     child.stdin.on("error", () => {});
@@ -136,6 +141,18 @@ function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => 
       return true;
     },
     autoHide(on) { send(`autohide ${on ? 1 : 0}`); },
+    /** Reserva (o devuelve, con null) la franja de la barra de Nimbo: { x, y, width, height } en píxeles reales de la pantalla. */
+    appBar(r) {
+      const next = r ? [r.x, r.y, r.x + r.width, r.y + r.height].map((n) => Math.round(Number(n))) : null;
+      if (next && !next.every(Number.isFinite)) return;
+      if (String(next) === String(bar)) return;
+      bar = next;
+      send(`appbar ${(bar ?? [0, 0, 0, 0]).join(" ")}`);
+    },
+    /** Muestra unos segundos la barra de Windows (para llegar a los íconos del sistema). */
+    peek() { send("peek"); },
+    /** Teclas del sistema, de una lista fija: volumen y los paneles de Windows (ajustes rápidos, calendario). */
+    key(name) { const k = { mute: "vk 173", voldown: "vk 174", volup: "vk 175", quick: "win 65", calendar: "win 78" }[name]; if (k) send(k); },
     state() { send("state"); },
     /** Mientras se arrastra a Nimbo: el programa avisa cuando sueltan el botón izquierdo (por si la página no se entera). */
     watchLeft() { send("watchlb"); },
@@ -149,6 +166,8 @@ module.exports = { createWindows, parseLine, groupApps, ensureExe, appName, AUMI
 if (require.main === module) (async () => {
   const assert = require("assert");
   const os = require("os");
+  assert.deepStrictEqual(parseLine('{"barst":3}'), { bar: { tray: true, full: true } });
+  assert.strictEqual(parseLine('{"barst":9}'), null);
   assert.strictEqual(parseLine("basura"), null);
   assert.deepStrictEqual(parseLine('{"autohide":1}'), { autohide: 1 });
   const p = parseLine('{"windows":[{"h":"12","t":"Doc \\"uno\\"","p":"C:\\\\x\\\\code.exe","d":"Visual Studio Code","m":false,"f":true},{"h":"abc","t":"mala"}]}');

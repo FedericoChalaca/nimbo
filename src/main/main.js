@@ -4,7 +4,7 @@
 // descubrió que lo lanzado desde la app de Claude ve una carpeta AppData VIRTUAL (ver CLAUDE.md, "Carpeta de datos virtual").
 const trace = (m) => { try { require("fs").appendFileSync(require("path").join(process.env.APPDATA || ".", "nimbo", "arranque.log"), `${new Date().toISOString()} [pid ${process.pid}] ${m}\n`); } catch {} };
 trace("proceso empieza");
-const { app, BrowserWindow, powerMonitor, screen, ipcMain, Menu, globalShortcut, session, protocol, net, shell, Notification, clipboard, desktopCapturer, Tray, nativeImage, safeStorage, dialog } = require("electron");
+const { app, BrowserWindow, powerMonitor, screen, ipcMain, Menu, globalShortcut, session, protocol, net, shell, Notification, clipboard, desktopCapturer, Tray, nativeImage, safeStorage, dialog, systemPreferences } = require("electron");
 const { execFile, execFileSync } = require("child_process");
 const { pathToFileURL } = require("url");
 const crypto = require("crypto");
@@ -14,6 +14,7 @@ const path = require("path");
 const { createOrchestrator, sessionTitle, sessionContext, claudeFound, listSessions, runClaude } = require("./orchestrator");
 const { createLol } = require("../integrations/lol");
 const { createLolWindow } = require("./lol-window");
+const { createTaskbar } = require("./taskbar");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
@@ -223,6 +224,7 @@ function finishDrag(fromHelper) {
   prefs.dock = edge === "float" ? { edge, display: disp.id, x: Math.round(p.x), y: Math.round(p.y - px(34)) }
     : { edge, display: disp.id, pos: edge === "top" || edge === "bottom" ? frac(p.x, a.x, a.width, px(W + extraW())) : frac(p.y, a.y, a.height, px(SIDE_H + extraH())) };
   savePrefs();
+  taskbar.sync();
   placeWindow();
   win.webContents.send("dock", edge);
   win.webContents.send("anchor", dockState().pos);
@@ -433,6 +435,7 @@ function dockBounds() {
 function setDock(d) {
   prefs.dock = { edge: d.edge, display: displayOf(d).id, pos: Number.isFinite(d.pos) ? d.pos : 0.5, x: d.x, y: d.y };
   savePrefs();
+  taskbar.sync();
   if (!win || win.isDestroyed() || mini) return;
   placeWindow();
   win.webContents.send("dock", d.edge);
@@ -461,6 +464,7 @@ function placeWindow() {
 
 function setMini(on) {
   mini = on;
+  taskbar.sync();
   syncWake(); // jugando no escucha
   if (mini) pending?.finish("");
   else {
@@ -1316,7 +1320,7 @@ const NIMBO_ICON = () => nativeImage.createFromPath(path.join(ROOT, "assets", "i
 let lastApps = [];
 const usedAt = new Map(); // programa → cuándo estuvo al frente por última vez (flotando, Nimbo muestra los 4 últimos que usaste)
 async function sendTasks() {
-  if (prefs.taskbarMode !== true) { lastTasks = []; if (win && !win.isDestroyed()) win.webContents.send("tasks", []); return; }
+  if (prefs.taskbarMode !== true) { lastTasks = []; taskbar.setTasks([]); if (win && !win.isDestroyed()) win.webContents.send("tasks", []); return; }
   const own = process.execPath.toLowerCase();
   const skip = new Set(BrowserWindow.getAllWindows().filter((w) => w !== village.window()).map(hwndOf));
   const apps = lastApps.map((a) => ({ ...a, windows: a.windows.filter((w) => !skip.has(w.h)) })).filter((a) => a.windows.length);
@@ -1328,8 +1332,9 @@ async function sendTasks() {
     ...apps.filter((a) => !pins.some((p) => match(p, a)))];
   const out = await Promise.all(list.map(async (a) => ({ key: a.key, name: a.key === own ? "Nimbo" : a.name, icon: a.key === own ? NIMBO_ICON() : await iconOf(a.path),
     fg: a.fg, min: a.min, attn: !!a.attn, pinned: !!a.pinned, used: usedAt.get(a.key) ?? 0, windows: a.windows.map((w) => ({ h: w.h, title: w.title, fg: w.fg, min: w.min, attn: !!w.attn })) })));
-  lastTasks = out;
-  if (win && !win.isDestroyed()) win.webContents.send("tasks", out);
+  taskbar.setTasks(out);
+  lastTasks = taskbar.on() ? [] : out; // con la barra de Nimbo puesta los programas van ahí, no en la isla
+  if (win && !win.isDestroyed()) win.webContents.send("tasks", lastTasks);
 }
 function launchPin(p) {
   if (p.lnk && fs.existsSync(p.lnk)) return shell.openPath(p.lnk);
@@ -1346,7 +1351,7 @@ ipcMain.on("task-menu", (_e, key) => {
     ? { label: t("Quitar de la barra de Nimbo"), click: () => { prefs.taskbarPins = pins.filter((x) => x !== pin); savePrefs(); sendTasks(); } }
     : { label: t("Anclar a la barra de Nimbo"), click: () => { prefs.taskbarPins = [...pins, { key: app_.key, name: app_.name, path: app_.path, aumid: app_.aumid || "" }]; savePrefs(); sendTasks(); } }];
   if (app_?.windows.length) items.push({ type: "separator" }, { label: app_.windows.length > 1 ? t("Cerrar las {0} ventanas", app_.windows.length) : t("Cerrar ventana"), click: () => app_.windows.forEach((w) => windows.act("close", w.h)) });
-  Menu.buildFromTemplate(items).popup({ window: win });
+  Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(_e.sender) ?? win });
 });
 // Registro de la barra de tareas (%APPDATA%\nimbo\barra.log, solo texto técnico, últimas ~200 líneas): si al encender el PC falla algo, ahí queda por qué.
 const BARRA_LOG = path.join(app.getPath("userData"), "barra.log");
@@ -1373,6 +1378,7 @@ const windows = createWindows({
   binDir: path.join(app.getPath("userData"), "bin"),
   log: barraLog,
   onLeftUp: () => { finishDrag(true); endResize(); }, // soltaron el botón: si la página no se enteró, se suelta igual
+  onBar: (s) => taskbar.setState(s),
   hide: true, // el auto-ocultar solo no basta: con un botón parpadeando la barra de Windows se queda a la vista
   onApps: (apps) => {
     // Un programa anclado guarda su identificador de la Tienda la primera vez que se ve abierto (para poder abrirlo cerrado).
@@ -1390,11 +1396,31 @@ const windows = createWindows({
   },
   onError: (e) => { if (win && !win.isDestroyed()) win.webContents.send("ai-error", e === "csc" ? t("No encontré el compilador de C# de Windows (.NET Framework 4): sin él Nimbo no puede leer tus ventanas.") : t("No pude preparar la barra de tareas de Nimbo.")); },
 });
+// La barra de Nimbo (taskbar.js): con «Nimbo como barra de tareas» prendido y Nimbo abajo, una barra de lado a lado como la de Windows.
+// La isla queda encima de ella (su franja ya no cuenta como área de trabajo) y vuelve a su ancho normal: los programas van en la barra.
+const taskbar = createTaskbar({
+  url: (view) => `nimbo://barra/src/renderer/bar.html?view=${view}&lang=${lang()}&accent=${process.platform === "win32" ? systemPreferences.getAccentColor().slice(0, 6) : ""}`,
+  helper: windows,
+  display: () => displayOf(dockState()),
+  active: () => process.platform === "win32" && prefs.taskbarMode === true && dockState().edge === "bottom" && !mini,
+  iconOf, launch: launchPin,
+  onLayout: () => {
+    W = prefs.taskbarMode === true && !taskbar.on() ? 640 : 440;
+    if (win && !win.isDestroyed()) placeWindow();
+    sendTasks();
+  },
+});
+app.whenReady().then(() => {
+  taskbar.sync();
+  // Cambió una pantalla o su área de trabajo (p. ej. la franja de la barra ya quedó reservada): todo vuelve a su sitio
+  screen.on("display-metrics-changed", () => { taskbar.sync(); if (win && !win.isDestroyed()) placeWindow(); });
+});
 function setTaskbarMode(on) {
   prefs.taskbarMode = on;
   savePrefs();
   W = on ? 640 : 440;
   if (win && !win.isDestroyed() && !mini) placeWindow();
+  taskbar.sync();
   if (on) { windows.set(true); taskbarArming = true; setTimeout(() => windows.state(), 1500); } // primero se lee cómo estaba la barra; después se oculta
   else { windows.autoHide(prefs.taskbarPrevAutoHide === 1); setTimeout(() => windows.set(false), 600); }
 }

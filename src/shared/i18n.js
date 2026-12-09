@@ -777,6 +777,13 @@ const NIMBO_EN = {
   "Pensando qué campeón te sirve": "Thinking about which champion fits",
   "¿Qué campeón saco?": "Which champion should I pick?",
   "Te recomiendo": "I recommend",
+  "Inicio: todos tus programas": "Start: all your apps",
+  "Mostrar la barra de Windows (íconos del sistema)": "Show the Windows taskbar (system tray icons)",
+  "Internet, sonido y batería · rueda del mouse: volumen": "Network, sound and battery · mouse wheel: volume",
+  "Anclados": "Pinned",
+  "Todos los programas": "All apps",
+  "No encontré ese programa.": "I couldn't find that app.",
+  "Cargando tus programas…": "Loading your apps…",
   "Te recomiendo {0}. {1}": "I recommend {0}. {1}",
   "¡Te toca elegir!": "Your turn to pick!",
   "Ya casi te toca elegir": "You pick soon",
@@ -817,7 +824,7 @@ if (typeof module !== "undefined" && require.main === module) {
   const fs = require("fs");
   const path = require("path");
   const missing = [];
-  for (const file of ["src/renderer/app.js", "src/renderer/voice.js", "src/renderer/village.js", "src/renderer/lol-page.js", "src/renderer/options-page.js", "src/main/alerts.js", "src/renderer/index.html", "src/main/main.js", "src/renderer/voice.js", "src/main/orchestrator.js", "src/main/plan.js"]) {
+  for (const file of ["src/renderer/app.js", "src/renderer/voice.js", "src/renderer/village.js", "src/renderer/lol-page.js", "src/renderer/bar-page.js", "src/renderer/options-page.js", "src/main/alerts.js", "src/renderer/index.html", "src/main/main.js", "src/renderer/voice.js", "src/main/orchestrator.js", "src/main/plan.js"]) {
     const code = fs.readFileSync(path.join(__dirname, "..", "..", file), "utf8");
     // t("clave"…  y también  t(cond ? "clave uno" : "clave dos"…
     for (const m of code.matchAll(/\bt\((?:[^"()]*\? )?"((?:\\.|[^"\\])*)"(?: : "((?:\\.|[^"\\])*)")?/g)) {
