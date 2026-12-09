@@ -300,8 +300,10 @@ static class Ventanas {
         RECT r; GetWindowRect(t, out r);
         // Con la barra de Nimbo puesta el borde de abajo es suyo: la de Windows solo sale con Inicio o con "peek"
         bool edge = !barOn && p.x >= mi.mon.l && p.x < mi.mon.r && p.y >= mi.mon.b - 2 && p.y < mi.mon.b;
-        if (DateTime.UtcNow < peekUntil) near[t] = DateTime.UtcNow;
         bool onBar = IsWindowVisible(t) && p.x >= r.l && p.x < r.r && p.y >= r.t && p.y < r.b;
+        // Y el mouse sobre esa franja ya no la retiene (ahí está la barra de Nimbo), salvo mientras dure un "peek": ahí sí, hasta que el mouse se vaya
+        if (barOn && onBar) { if (DateTime.UtcNow < peekUntil) peekUntil = DateTime.UtcNow.AddSeconds(2); else onBar = false; }
+        if (DateTime.UtcNow < peekUntil) near[t] = DateTime.UtcNow;
         if (edge || onBar || mon == fgMon) near[t] = DateTime.UtcNow;
         DateTime last;
         bool keep = near.TryGetValue(t, out last) && (DateTime.UtcNow - last).TotalMilliseconds < 700;
