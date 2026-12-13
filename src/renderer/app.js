@@ -2160,12 +2160,16 @@ api.onPermission((p) => {
   hidePanel();
   // Completo y sin recortar a ciegas: el campo principal y, debajo, el resto de lo que manda
   // (p. ej. el contenido de un Write o el cambio de un Edit). Si es largo, la caja hace scroll.
-  // La descripción que escribe Claude va arriba como texto normal, sin la etiqueta técnica «— description —»
+  // Lo que Claude dice que hace va FUERA de la caja, en letra normal y marcado como suyo: lo que manda es el comando.
   const desc = field !== "description" && typeof input.description === "string" ? input.description.trim() : "";
+  cardSay.replaceChildren(...[desc && t("Claude dice: {0}", desc), p.cwd && t("Carpeta: {0}", p.cwd)].filter(Boolean).map((x) => el("div", "", x)));
+  cardSay.classList.toggle("hidden", !cardSay.childElementCount);
   const rest = Object.entries(input).filter(([k, v]) => k !== field && !(desc && k === "description") && v !== undefined && v !== "")
-    .map(([k, v]) => `— ${k} —\n${typeof v === "string" ? v : JSON.stringify(v, null, 1)}`);
-  card.querySelector(".cmd").textContent = [desc, field ? input[field] : "", ...rest].filter(Boolean).join("\n\n").slice(0, 20000);
-  card.querySelector(".cmd").scrollTop = 0;
+    .map(([k, v]) => `— ${t(KEY_ES[k] ?? k)} —\n${typeof v === "string" ? v : JSON.stringify(v, null, 1)}`);
+  const cmd = card.querySelector(".cmd");
+  cmd.textContent = [field ? input[field] : "", ...rest].filter(Boolean).join("\n\n").slice(0, 20000);
+  cmd.scrollTop = 0;
+  setTimeout(() => cardMore.classList.toggle("hidden", cmd.scrollHeight <= cmd.clientHeight + 2), 250); // no cabe: que se note (ya acomodada la tarjeta)
   cardRid = p.rid;
   // "Siempre": Claude Code propone reglas (p. ej. Bash(npm test:*)); hook.js se las devuelve.
   const rules = (Array.isArray(p.permission_suggestions) ? p.permission_suggestions : [])
@@ -2195,6 +2199,12 @@ card.addEventListener("click", (e) => {
 });
 api.onPermissionDone(() => card.classList.add("hidden"));
 // Cola de permisos (main): cuántas preguntas esperan detrás de esta tarjeta
+const KEY_ES = { content: "contenido", old_string: "antes", new_string: "después", file_path: "archivo", command: "comando", timeout: "tiempo límite", url: "dirección", prompt: "instrucción" };
+const cardSay = el("div", "csay hidden");
+card.querySelector(".cmd").before(cardSay);
+const cardMore = el("div", "cmore hidden", t("Sigue más abajo: baja en el cuadro para verlo todo ↓"));
+card.querySelector(".cmd").after(cardMore);
+card.querySelector(".cmd").addEventListener("scroll", (e) => { const c = e.target; if (c.scrollTop + c.clientHeight >= c.scrollHeight - 4) cardMore.classList.add("hidden"); });
 const cardQueue = el("span", "cq hidden");
 card.querySelector(".what").after(cardQueue);
 api.onPermissionQueue?.((n) => { cardQueue.textContent = n ? t("+{0} en espera", n) : ""; cardQueue.classList.toggle("hidden", !n); });

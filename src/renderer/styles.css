@@ -695,7 +695,10 @@
      Nimbo ya se mueve (rebota), así que no respira a la vez. Con eso y la isla del alto de la barra, Nimbo en reposo bajó de ~50 % a ~13 % de un núcleo (medido el 13-dic). */
   #nimbo.inbar svg.mini { animation: none; }
   #nimbo:is(.state-working, .state-thinking, .state-needs) #breathe { animation: none; }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01s !important; transition-duration: .01s !important; } }
+  /* Permiso: lo que Claude dice (texto normal, tenue) va aparte del comando; si el comando no cabe, se avisa */
+#card .csay { font-size: 12px; opacity: .72; margin: 4px 0 6px; line-height: 1.35; overflow-wrap: anywhere; }
+#card .cmore { font-size: 11.5px; color: #f5c451; margin-top: 4px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01s !important; transition-duration: .01s !important; } }
 
   /* ── Componentes nuevos (2026-10-24) ── */
   /* Anillo de contexto de cada chat, como el indicador de Claude Code */
