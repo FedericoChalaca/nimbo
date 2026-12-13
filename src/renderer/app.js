@@ -52,7 +52,7 @@ let lastSize = { w: 0, h: 0 };
 let edge = "top"; // dónde vive Nimbo (lo dice main)
 // Dentro de la barra de tareas de Nimbo (main manda su alto en px de esta página; 0 = no está en ella): Nimbo es el botón de Inicio y
 // las pastillas van a su lado (layoutInBar).
-let inBar = false, barH = 0;
+let inBar = false, barH = 0, pillFocused = false;
 const barMode = () => inBar && edge === "bottom" && !mini;
 let anchorF = 0.5; // dónde está a lo largo del borde (0 = pegado a la izquierda/arriba, 1 = a la derecha/abajo)
 const EDGE_CLASSES = ["edge-top", "edge-bottom", "edge-left", "edge-right", "edge-float"];
@@ -69,6 +69,9 @@ function layout() {
     fitWindow(480);
     return;
   }
+  // Con una pastilla abierta en la barra la ventana acepta el teclado (Escape) y se entera si haces clic en otra (blur)
+  const pf = barMode() && !!openApp;
+  if (pf !== pillFocused) { pillFocused = pf; api.pillOpen?.(pf); }
   if (barMode()) return layoutInBar();
   root.classList.remove("inbar");
   if (appsBox.parentNode !== content) content.insertBefore(appsBox, document.getElementById("live"));

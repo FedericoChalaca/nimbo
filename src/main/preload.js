@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("nimbo", {
   onMini: (fn) => ipcRenderer.on("mini", (_e, m) => fn(m)),
   toggleMini: () => ipcRenderer.send("toggle-mini"),
   chatOpen: (open) => ipcRenderer.send("chat-open", open),
+  pillOpen: (open) => ipcRenderer.send("pill-open", open),
   chatCmd: (action, value) => ipcRenderer.invoke("chat-cmd", action, value),
   village: () => ipcRenderer.send("village-show"),
   onTasks: (fn) => ipcRenderer.on("tasks", (_e, list) => fn(list)),

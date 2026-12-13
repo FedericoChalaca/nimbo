@@ -214,12 +214,14 @@ let drag = null;
 let barRow = null;
 const slotOf = (b) => (barRow ? { x: b.x + px(barRow.x), y: b.y, width: px(barRow.w), height: b.height } : b);
 const inBarH = () => (taskbar.on() ? TASKBAR_H / scale : 0); // el alto de la barra en px de la página (0 = Nimbo no está en ella)
-ipcMain.on("bar-row", (_e, r) => {
+const fromIsland = (e) => win && !win.isDestroyed() && e.sender === win.webContents; // solo la página de la isla manda esto
+ipcMain.on("bar-row", (e, r) => {
+  if (!fromIsland(e)) return;
   barRow = Number.isFinite(r?.x) && Number.isFinite(r?.w) && r.w > 0 ? { x: r.x, w: r.w } : null;
   if (win && !win.isDestroyed() && !mini && !drag) taskbar.setSlot(slotOf(win.getBounds()));
 });
-ipcMain.on("start-menu", () => taskbar.start());
-ipcMain.on("bar-pills", (_e, list) => taskbar.setPills(list));
+ipcMain.on("start-menu", (e) => { if (fromIsland(e)) taskbar.start(); });
+ipcMain.on("bar-pills", (e, list) => { if (fromIsland(e)) taskbar.setPills(list); });
 ipcMain.on("slide-start", (_e, d) => {
   if (mini || drag || !taskbar.on() || dockState().edge !== "bottom" || ![d?.left, d?.width].every(Number.isFinite)) return;
   const wb = win.getBounds(), cur = screen.getCursorScreenPoint();
@@ -1054,10 +1056,16 @@ ipcMain.handle("chat-cmd", (_e, action, value) => {
   }
   return null;
 });
-ipcMain.on("chat-open", (_e, open) => {
-  win.setFocusable(open);
+// La isla no roba el teclado: acepta foco solo mientras escribes en el chat o tienes abierta una pastilla en la barra (así Escape
+// la cierra y un clic en otra ventana la cierra, como los paneles de Windows).
+const wantsFocus = { chat: false, pill: false };
+function islandFocus(which, open) {
+  wantsFocus[which] = !!open;
+  win.setFocusable(wantsFocus.chat || wantsFocus.pill);
   if (open) win.focus();
-});
+}
+ipcMain.on("chat-open", (e, open) => { if (fromIsland(e)) islandFocus("chat", open); });
+ipcMain.on("pill-open", (e, open) => { if (fromIsland(e)) islandFocus("pill", open); });
 
 // --- "Oye Nimbo" (wake.js): el reconocedor de Windows escucha SOLO la frase de activación; al oírla, la isla abre el chat y dicta. ---
 // Apagado hasta que lo actives (prefs.wakeWord). Mientras dictas y en modo mini no escucha (se apaga el proceso, no se ignora).
