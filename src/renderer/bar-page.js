@@ -52,20 +52,24 @@
     start.append(Object.assign(el("img"), { src: "/assets/icon.png", alt: "Nimbo" }));
     start.onclick = () => api.start();
 
-    // Nimbo vive dentro de la barra (slot = su ventana). Si el grupo centrado le cae encima, los íconos se reparten a sus dos lados.
+    // Nimbo vive dentro de la barra (slot = su fila: él y sus pastillas) y es el botón de Inicio: con él adentro este botón no sale.
+    // Si el grupo centrado le cae encima, los íconos se reparten a sus dos lados.
     const UNIT = 44;
-    let slot = null, buttons = [start];
+    let slot = null, buttons = [start], sysW = 0;
     function place() {
-      const n = buttons.length, width = bar.clientWidth, sysL = width - sys.offsetWidth - 8;
-      let left = buttons, right = [], lx = Math.max(8, Math.round((width - n * UNIT) / 2)), rx = 0;
+      const list = slot ? buttons.filter((b) => b !== start) : buttons;
+      const n = list.length, width = bar.clientWidth, sysL = width - sys.offsetWidth - 8;
+      let left = list, right = [], lx = Math.max(8, Math.round((width - n * UNIT) / 2)), rx = 0;
       if (slot && lx + n * UNIT > slot.x - 4 && lx < slot.x + slot.w + 4) {
         const end = slot.x + slot.w;
         const cl = Math.max(0, Math.floor((slot.x - 12) / UNIT)), cr = Math.max(0, Math.floor((sysL - end - 4) / UNIT));
         const k = Math.max(Math.max(0, n - cr), Math.min(cl, Math.round((n * cl) / Math.max(1, cl + cr))));
-        left = buttons.slice(0, Math.min(k, cl)); right = buttons.slice(left.length, left.length + cr); // ponytail: si no caben todos, los últimos no salen (mover a Nimbo a un lado)
+        left = list.slice(0, Math.min(k, cl)); right = list.slice(left.length, left.length + cr); // ponytail: si no caben todos, los últimos no salen (mover a Nimbo a un lado)
         lx = slot.x - 4 - left.length * UNIT; rx = end + 4;
       }
       gl.replaceChildren(...left); gr.replaceChildren(...right);
+      const sw = sys.offsetWidth + 12;
+      if (sw > 12 && sw !== sysW) { sysW = sw; api?.sys?.(sw); } // main no deja que Nimbo se meta en la zona de la hora
       gl.style.left = lx + "px"; gr.style.left = rx + "px";
     }
     addEventListener("resize", place);
@@ -141,10 +145,11 @@
   const q = el("input"); q.id = "q"; q.type = "text"; q.spellcheck = false; q.placeholder = t("Buscar un programa");
   const list = el("div"); list.id = "list";
   const foot = el("div"); foot.id = "foot";
-  foot.append(Object.assign(el("img"), { src: "/assets/icon.png", alt: "" }), el("span", "", "Nimbo"));
+  const opts = el("button", "opts", t("Opciones de Nimbo")); opts.type = "button"; opts.onclick = () => api.options();
+  foot.append(Object.assign(el("img"), { src: "/assets/icon.png", alt: "" }), el("span", "", "Nimbo"), opts);
   menu.append(q, list, foot);
   root.append(menu);
-  let apps = [], loaded = false;
+  let apps = [], loaded = false, pills = [];
   const norm = (s) => String(s).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
   const openApp = (a) => api.launch(a.id);
@@ -165,6 +170,19 @@
       if (!found.length) out.push(el("p", "empty", loaded ? t("No encontré ese programa.") : t("Cargando tus programas…")));
       found.forEach((f, i) => { const r = row(f.a, f.go); if (!i) { r.classList.add("sel"); first = f.go; } out.push(r); });
     } else {
+      // Lo de Nimbo: escribirle y sus pastillas (las mismas que van junto a él en la barra)
+      out.push(el("h2", "", "Nimbo"));
+      const pg = el("div", "pills");
+      const chatB = el("button", "pill chat", t("Escribirle a Nimbo")); chatB.type = "button"; chatB.onclick = () => api.chat();
+      pg.append(chatB);
+      for (const p of pills) {
+        const b = el("button", "pill"); b.type = "button"; b.title = p.name;
+        if (p.color) b.style.setProperty("--c", p.color);
+        b.append(el("i"), el("span", "n", p.name), el("b", "", p.badge));
+        b.onclick = () => api.pill(p.id);
+        pg.append(b);
+      }
+      out.push(pg);
       const pins = tasks.filter((a) => a.pinned);
       if (pins.length) {
         out.push(el("h2", "", t("Anclados")));
@@ -193,6 +211,7 @@
   api?.onTasks((l) => { tasks = Array.isArray(l) ? l : []; render(); });
   api?.onApps((l) => { apps = Array.isArray(l) ? l : []; loaded = true; render(); });
   api?.onOpen(reset);
-  if (DEMO) { apps = ["Access", "Android Studio", "Brave", "Calculadora", "Cámara", "Discord", "Excel", "Spotify", "Steam", "Word"].map((name) => ({ id: name, name, icon: "" })); loaded = true; }
+  api?.onPills?.((l) => { pills = Array.isArray(l) ? l : []; if (!q.value.trim()) render(); });
+  if (DEMO) { pills = [{ id: "chats", name: "Chats", color: "#d97757", badge: "2" }, { id: "github", name: "GitHub", color: "#a371f7", badge: "3" }, { id: "plan", name: "Plan", color: "#2dd4bf", badge: "3" }]; apps = ["Access", "Android Studio", "Brave", "Calculadora", "Cámara", "Discord", "Excel", "Spotify", "Steam", "Word"].map((name) => ({ id: name, name, icon: "" })); loaded = true; }
   reset();
 })();

@@ -50,6 +50,10 @@ let xwText = 0; // lo del ancho extra que no se llevaron los programas de más (
 const textSlot = (natural, cap, avail) => Math.max(0, Math.min(xwText > 0 ? Math.max(natural, cap + xwText) : natural, cap + xwText, avail));
 let lastSize = { w: 0, h: 0 };
 let edge = "top"; // dónde vive Nimbo (lo dice main)
+// Dentro de la barra de tareas de Nimbo (main manda su alto en px de esta página; 0 = no está en ella): Nimbo es el botón de Inicio y
+// las pastillas van a su lado (layoutInBar).
+let inBar = false, barH = 0;
+const barMode = () => inBar && edge === "bottom" && !mini;
 let anchorF = 0.5; // dónde está a lo largo del borde (0 = pegado a la izquierda/arriba, 1 = a la derecha/abajo)
 const EDGE_CLASSES = ["edge-top", "edge-bottom", "edge-left", "edge-right", "edge-float"];
 const curEdge = () => edge; // arrastrando, la isla conserva su forma (con sus franjas); solo al soltar cambia
@@ -65,6 +69,9 @@ function layout() {
     fitWindow(480);
     return;
   }
+  if (barMode()) return layoutInBar();
+  root.classList.remove("inbar");
+  if (appsBox.parentNode !== content) content.insertBefore(appsBox, document.getElementById("live"));
   // El cuadro para escribirle a Claude vive en la barra de arriba (a la derecha de Nimbo) mientras está abierto: así abajo queda todo el
   // espacio para tus programas y las pastillas (antes se cortaban y no se podía bajar). Al cerrarse vuelve a su sitio en #content.
   const chatEl = document.getElementById("chat"), islandBox = document.getElementById("island");
@@ -155,6 +162,33 @@ function layout() {
   fitWindow(open ? Math.max(MAX_WIN_H, ph + 10) : h + 62); // 62 = sombra de la isla
   // El agarre va en la esquina que más se mueve al estirar: a la izquierda si Nimbo está pegado a la derecha (o de la mitad para allá).
   root.classList.toggle("grip-l", vert ? e === "right" : e !== "float" && anchorF > 0.5);
+}
+// Dentro de la barra de tareas de Nimbo: una fila del alto de la barra (Nimbo, que es el botón de Inicio, y a su lado las pastillas); lo
+// que se abra (una pastilla, el chat, un permiso, una respuesta) sale en una tarjeta encima de la barra, como los paneles de Windows.
+// (Hasta la 0.9.63 la isla sobresalía de la barra y al abrirse crecía desde el borde de la pantalla: tapaba la barra y el chat quedaba
+// encima de las pastillas.)
+function layoutInBar() {
+  root.classList.add("inbar");
+  root.classList.remove("chatup", "split", "docked", "solo", "corner-l", "corner-r", "flip", "grip-l");
+  for (const x of EDGE_CLASSES) root.classList.toggle(x, x === "edge-bottom");
+  if (chat.parentNode !== content) content.insertBefore(chat, answerBox);
+  if (ticker.parentNode !== bar) bar.prepend(ticker, mailBtn, waBtn, pips);
+  if (appsBox.parentNode !== wrap) wrap.append(appsBox);
+  const open = [...content.children].some((e) => !e.classList.contains("hidden"));
+  root.classList.toggle("open", open);
+  // Las pastillas con su nombre; si no caben, solo su nube y su número (el nombre sale al pasar el mouse)
+  const lead = barH * 1.3, room = innerWidth - 28 - lead, pills = !appsBox.classList.contains("hidden") && appsBox.children.length > 0;
+  appsBox.classList.remove("compact");
+  if (pills && appsBox.offsetWidth > room) appsBox.classList.add("compact");
+  const rowW = Math.ceil(pills ? lead + Math.min(room, appsBox.offsetWidth) + 6 : barH * 1.25);
+  wrap.classList.toggle("closing", rowW < lastSize.w - 1);
+  wrap.style.setProperty("--w", `${rowW}px`);
+  wrap.style.setProperty("--h", `${barH}px`);
+  wrap.style.setProperty("--cw", `${MAX_W + xw}px`);
+  if (open !== root.classList.contains("was-open")) (open ? SOUNDS.open : SOUNDS.close)();
+  root.classList.toggle("was-open", open);
+  lastSize = { w: rowW, h: barH };
+  fitWindow(open ? MAX_WIN_H : barH);
 }
 // La ventana mide lo que muestra la isla: crece ANTES de la animación y encoge cuando la animación de cierre ya terminó.
 const MAX_WIN_H = 560; // = H en main.js (2026-11-01: 480 cortaba la última fila de pastillas)
@@ -429,7 +463,7 @@ function hidePanel() {
   openTask = null;
   sessionBox.classList.add("hidden");
   liveBox.classList.add("hidden");
-  appsBox.classList.add("hidden");
+  if (!barMode()) appsBox.classList.add("hidden"); // en la barra las pastillas siempre están a la vista
   appView.classList.add("hidden");
   openApp = null;
 }
@@ -782,7 +816,7 @@ function appsList() {
   return out.filter((a) => a.count > 0);
 }
 function renderApps() {
-  if (appsBox.classList.contains("hidden")) return;
+  if (appsBox.classList.contains("hidden") && !barMode()) return;
   const list = appsList();
   appsBox.classList.toggle("hidden", !list.length);
   // Sin cambios no se redibuja: llega con cada evento de un chat y reemplazar los botones
@@ -790,23 +824,29 @@ function renderApps() {
   const key = list.map((a) => a.id + a.count + a.color + (a.badge ?? "")).join() + openApp;
   if (key === lastApps) return;
   lastApps = key;
+  // En la barra también salen en el menú de inicio (main las pasa); y la fila cambia de ancho
+  if (barMode()) { api.barPills(list.map((a) => ({ id: a.id, name: a.name, color: a.color, badge: a.badge ?? String(a.count) }))); requestAnimationFrame(relayout); }
   appsBox.replaceChildren(...list.map((a) => {
     const p = el("button", `pill${openApp === a.id ? " on" : ""}`);
     p.type = "button";
     p.style.setProperty("--c", a.color);
+    p.title = a.name;
     p.append(miniCloud(a.color), el("span", "", a.name), el("b", "", a.badge ?? String(a.count)));
-    p.onclick = () => {
-      if (openApp === "wa") waViewed();
-      openApp = openApp === a.id ? null : a.id;
-      pillFocus = !!openApp;
-      if (openApp === "wa") { waOpenedAt = Date.now(); api.whatsappSummarize(); } // solo aquí se resume (lo pediste tú)
-      if (openApp === "act") activitySeen = Date.now();
-      renderApps();
-      renderAppView();
-    };
+    p.onclick = () => pickPill(a.id);
     return p;
   }));
 }
+function pickPill(id) {
+  if (openApp === "wa") waViewed();
+  openApp = openApp === id ? null : id;
+  pillFocus = !!openApp;
+  if (openApp === "wa") { waOpenedAt = Date.now(); api.whatsappSummarize(); } // solo aquí se resume (lo pediste tú)
+  if (openApp === "act") activitySeen = Date.now();
+  renderApps();
+  renderAppView();
+}
+// Una pastilla elegida en el menú de inicio de la barra
+api.onOpenPill((id) => { if (openApp !== id && appsList().some((a) => a.id === id)) { appsBox.classList.remove("hidden"); pickPill(id); } });
 const listColor = (name = "") => (/bloq|block/i.test(name) ? "red" : /revisi|review/i.test(name) ? "purple" : /proceso|progres|doing|haciendo/i.test(name) ? "blue" : "");
 function dueChip(iso) {
   if (!iso) return null;
@@ -1805,10 +1845,14 @@ api.onMini((m) => {
 const hit = document.getElementById("hit");
 // Le cuenta al proceso principal dónde están las partes tocables; él decide, con la
 // posición real del cursor, cuándo la ventana acepta clics.
-let lastRects = "";
+let lastRects = "", lastRow = "";
 function reportHitRects() {
   // En mini solo la nube misma (#hit): la isla entera era un cuadrado que se tocaba aunque ahí no hubiera nada.
-  const rects = [...document.querySelectorAll(mini ? "#hit" : "#hit, .solid")]
+  // En la barra: Nimbo, sus pastillas y la tarjeta abierta. Y main sabe qué parte de la barra es de Nimbo (los íconos le hacen campo).
+  const row = barMode() && !dragging ? wrap.getBoundingClientRect() : null;
+  const rowKey = row ? `${Math.round(row.left)},${Math.round(row.width)}` : "";
+  if (rowKey !== lastRow) { lastRow = rowKey; api.barRow(row ? { x: Math.round(row.left), w: Math.round(row.width) } : null); }
+  const rects = [...document.querySelectorAll(mini ? "#hit" : barMode() ? "#hit, .solid, #apps, #nimbo.open #content" : "#hit, .solid")]
     .map((e) => e.getBoundingClientRect())
     .filter((r) => r.width && r.height)
     .map((r) => ({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }));
@@ -1837,7 +1881,7 @@ api.onHover((on) => {
     if (state === "sleeping") setState("idle");
     if (!mini && !musicMode && chat.classList.contains("hidden") && card.classList.contains("hidden") && remindCard.classList.contains("hidden") && setupBox.classList.contains("hidden")) {
       // Como barra de tareas, pasar el mouse no despliega nada (lo pidió Federico): todo sale con un clic (openAll).
-      if (!tasks.length && appsList().length) { appsBox.classList.remove("hidden"); renderApps(); }
+      if (!tasks.length && appsList().length && !barMode()) { appsBox.classList.remove("hidden"); renderApps(); }
     }
   } else if (!allOpen && !musicMode) { // la isla de música no se cierra al sacar el mouse
     hoverTimer = setTimeout(() => hidePanel(), 700);
@@ -2014,6 +2058,22 @@ let clicks = 0;
 let clickTimer;
 wrap.addEventListener("click", (e) => {
   if (e.target.closest("#menuBtn")) return api.openOptions(); // ⋮ = la ventana de opciones (clic derecho sigue siendo el menú rápido)
+  if (barMode()) {
+    // En la barra Nimbo es el botón de Inicio: un clic abre (o cierra) el menú al instante; varios seguidos siguen siendo cariños
+    if (e.composedPath().includes(appsBox) || e.composedPath().includes(content) || suppressClick) return;
+    lastActivity = Date.now();
+    clicks++;
+    clearTimeout(clickTimer);
+    SOUNDS.poke();
+    Jarvis.poke();
+    root.classList.remove("poke"); void root.offsetWidth; root.classList.add("poke");
+    setTimeout(() => root.classList.remove("poke"), 650);
+    if (clicks === 1) { closeAll(); api.startMenu(); }
+    if (clicks === 3) { emote("love", 1500); SOUNDS.love(); }
+    if (clicks === 5) { emote("dizzy", 2600); SOUNDS.dizzy(); }
+    clickTimer = setTimeout(() => (clicks = 0), 900);
+    return;
+  }
   if (e.target.closest("#tasks .tkfind")) return openTaskSearch();
   if (e.target.closest("#tasks .tkmore")) { if (tasksAll && tasks.length > shownTasks().length) return openTaskSearch(); tasksAll = !tasksAll; return renderTasks(); }
   const tk = e.target.closest("#tasks .tk");
@@ -2803,8 +2863,14 @@ let dragDown = null; // { x, id } desde que se presiona
 let dragging = false;
 let peeling = false; // jalándolo pero aún con retención
 // Dentro de la barra de tareas de Nimbo: de lado se pasea por la barra sin despegarse; solo jalándolo hacia ARRIBA se resiste y se despega.
-let inBar = false, sliding = false;
-api.onInBar((on) => { inBar = on; });
+let sliding = false;
+api.onInBar((h) => {
+  barH = h > 0 ? h : 0;
+  inBar = barH > 0;
+  root.style.setProperty("--barh", `${barH}px`);
+  if (barMode()) { appsBox.classList.remove("hidden"); lastApps = ""; renderApps(); }
+  relayout();
+});
 const PEEL = 64; // píxeles de resistencia antes de despegarse
 let suppressClick = false;
 let lean = 0, leanTarget = 0, leanRaf = 0, lastDragX = 0;

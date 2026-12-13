@@ -1,5 +1,5 @@
 // La barra de tareas de Nimbo (solo Windows): cuando Nimbo está abajo y «Nimbo como barra de tareas» está prendido, una barra de
-// lado a lado como la de Windows: el logo de Nimbo donde iría Inicio (abre todos tus programas, con buscador), tus programas anclados
+// lado a lado como la de Windows: Nimbo mismo donde iría Inicio (abre todos tus programas, con buscador y sus pastillas), tus programas anclados
 // y abiertos al tamaño de la barra de Windows, y a la derecha los ajustes rápidos y la hora. Su franja se le reserva a Windows
 // (ventanas.cs: appbar), así las ventanas maximizadas no quedan debajo. Se quita sola con algo a pantalla completa y mientras la
 // barra de Windows esté a la vista (con la tecla Windows o con la flecha ^ para llegar a los íconos del sistema).
@@ -18,9 +18,13 @@ const POP_W = 620, POP_H = 700;
  * @param iconOf   (archivo) => data: URL del ícono
  * @param launch   ({ lnk } | { aumid }) => abre el programa
  * @param onLayout () => la barra apareció o se fue (Nimbo se reacomoda y reparte la lista de programas)
+ * @param onAction (name, id) => desde el menú de inicio: "pill" (abrir esa pastilla), "chat" (escribirle a Nimbo), "options"
  */
-function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout = () => {}, onShow = () => {}, log = () => {} }) {
+function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout = () => {}, onShow = () => {}, onAction = () => {}, log = () => {} }) {
   let bar = null, pop = null, on = false;
+  let pills = []; // las pastillas de Nimbo (app.js), para el menú de inicio
+  let sysW = 170; // lo que ocupan la hora y los íconos del sistema a la derecha (lo mide la barra): Nimbo no entra ahí
+  let hiddenAt = 0; // cuándo se cerró el menú al perder el foco: el clic en Nimbo que lo cerró no debe volver a abrirlo
   let slot = null; // dónde está Nimbo dentro de la barra: { x, w } desde su borde izquierdo
   let tasks = [], st = { tray: false, full: false };
   let apps = [], appsAt = 0, loading = null;
@@ -89,9 +93,12 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
 
   function toggleStart() {
     if (alive(pop) && pop.isVisible()) return pop.hide();
+    if (Date.now() - hiddenAt < 350) return; // el clic en Nimbo le quitó el foco y lo cerró: ese clic era para cerrarlo
     const d = display(), a = d.workArea;
     const h = Math.min(POP_H, a.height - 24), w = Math.min(POP_W, a.width - 24);
-    const rect = { x: Math.round(a.x + (a.width - w) / 2), y: a.y + a.height - h - 12, width: w, height: h };
+    // Sale encima de Nimbo (donde esté en la barra), como el Inicio de Windows
+    const x = slot ? Math.min(a.x + a.width - w - 12, Math.max(a.x + 12, barRect().x + slot.x)) : a.x + (a.width - w) / 2;
+    const rect = { x: Math.round(x), y: a.y + a.height - h - 12, width: w, height: h };
     loadApps();
     if (alive(pop)) { pop.setBounds(rect); pop.webContents.send("bar-open"); pop.show(); pop.focus(); return; }
     pop = new BrowserWindow({
@@ -99,9 +106,9 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
       skipTaskbar: true, alwaysOnTop: true, hasShadow: false, title: "Nimbo · inicio", webPreferences: prefsFor(),
     });
     lock(pop);
-    pop.webContents.on("did-finish-load", () => { pop.webContents.send("bar-tasks", tasks); sendApps(); });
+    pop.webContents.on("did-finish-load", () => { pop.webContents.send("bar-tasks", tasks); pop.webContents.send("bar-pills", pills); sendApps(); });
     pop.once("ready-to-show", () => { pop.show(); pop.focus(); });
-    pop.on("blur", () => { if (alive(pop)) pop.hide(); });
+    pop.on("blur", () => { if (alive(pop) && pop.isVisible()) { hiddenAt = Date.now(); pop.hide(); } });
     pop.on("closed", () => { pop = null; });
     pop.loadURL(url("start"));
   }
@@ -111,6 +118,15 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
   ipcMain.on("bar-start", (e) => { if (mine(e)) toggleStart(); });
   ipcMain.on("bar-close", (e) => { if (mine(e) && alive(pop)) pop.hide(); });
   ipcMain.on("bar-key", (e, name) => { if (!mine(e)) return; if (name === "peek") helper.peek(); else helper.key(String(name)); });
+  ipcMain.on("bar-sys", (e, w) => {
+    w = Math.round(Number(w));
+    if (!mine(e) || !(w > 0 && w < 600) || w === sysW) return;
+    sysW = w;
+    onLayout(); // Nimbo se reacomoda si había quedado encima
+  });
+  ipcMain.on("bar-pill", (e, id) => { if (!mine(e)) return; if (pills.some((p) => p.id === String(id))) onAction("pill", String(id)); if (alive(pop)) pop.hide(); });
+  ipcMain.on("bar-chat", (e) => { if (!mine(e)) return; if (alive(pop)) pop.hide(); onAction("chat"); });
+  ipcMain.on("bar-options", (e) => { if (!mine(e)) return; if (alive(pop)) pop.hide(); onAction("options"); });
   ipcMain.on("bar-launch", (e, id) => {
     if (!mine(e)) return;
     const a = apps.find((x) => x.id === String(id)); // la página solo manda el id: la ruta sale de la lista de aquí
@@ -135,6 +151,15 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
       if (want !== on) { on = want; if (!on) slot = null; show(); onLayout(); } else show();
     },
     on: () => on,
+    sysW: () => (on ? sysW : 0),
+    /** Abrir o cerrar el menú de inicio (clic en Nimbo, que vive en la barra). */
+    start: () => { if (on) toggleStart(); },
+    /** Las pastillas de Nimbo para el menú de inicio: [{ id, name, color, badge }]. */
+    setPills(list) {
+      pills = (Array.isArray(list) ? list : []).slice(0, 20).map((p) => ({ id: String(p?.id ?? "").slice(0, 24), name: String(p?.name ?? "").slice(0, 40),
+        color: /^#[0-9a-f]{3,8}$/i.test(String(p?.color)) ? p.color : "", badge: String(p?.badge ?? "").slice(0, 6) })).filter((p) => p.id);
+      if (alive(pop) && !pop.webContents.isLoading()) pop.webContents.send("bar-pills", pills);
+    },
     /** La isla de Nimbo vive dentro de la barra: los íconos se reparten a sus lados. b = los bordes de su ventana. */
     setSlot(b) {
       const next = on && b ? { x: b.x - barRect().x, w: b.width } : null;

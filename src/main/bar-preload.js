@@ -6,6 +6,11 @@ contextBridge.exposeInMainWorld("bar", {
   onSlot: (fn) => ipcRenderer.on("bar-slot", (_e, s) => fn(s)), // dónde está Nimbo dentro de la barra
   onApps: (fn) => ipcRenderer.on("bar-apps", (_e, list) => fn(list)), // todos tus programas (menú de inicio)
   onOpen: (fn) => ipcRenderer.on("bar-open", () => fn()), // el menú de inicio volvió a abrirse
+  onPills: (fn) => ipcRenderer.on("bar-pills", (_e, list) => fn(list)), // las pastillas de Nimbo (menú de inicio)
+  pill: (id) => ipcRenderer.send("bar-pill", String(id)), // abrir una pastilla en Nimbo
+  chat: () => ipcRenderer.send("bar-chat"), // escribirle a Nimbo
+  options: () => ipcRenderer.send("bar-options"),
+  sys: (w) => ipcRenderer.send("bar-sys", Number(w) || 0), // cuánto ocupan la hora y los íconos del sistema
   start: () => ipcRenderer.send("bar-start"), // abrir o cerrar el menú de inicio
   close: () => ipcRenderer.send("bar-close"),
   launch: (id) => ipcRenderer.send("bar-launch", String(id)), // abrir un programa del menú de inicio

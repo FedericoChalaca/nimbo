@@ -755,6 +755,7 @@ const NIMBO_EN = {
   "Nueva conversación": "New conversation",
   "Silenciar sonidos": "Mute sounds",
   "Opciones de Nimbo": "Nimbo options",
+  "Escribirle a Nimbo": "Message Nimbo",
   "Consejos en tus partidas de LoL (1 consulta a Claude por partida)": "Tips in your LoL games (1 Claude query per game)",
   "Runas que recomienda Riot para {0}": "Runes Riot recommends for {0}",
   "{0} contra {1}": "{0} vs {1}",

@@ -671,6 +671,30 @@
     transition: opacity .25s; }
   .dragging #island::after { opacity: var(--trail, 0); }
 
+  /* ── Dentro de la barra de tareas de Nimbo (.inbar, app.js: layoutInBar) ──
+     Una fila del alto de la barra: Nimbo (el botón de Inicio, con sus animaciones) y a su lado las pastillas. Lo que se abra sale en una
+     tarjeta encima de la barra, como los paneles de Windows: la barra nunca queda tapada. */
+  #nimbo.inbar :is(.ear, #bar, #info, #dock, #grip, .appback) { display: none !important; }
+  #nimbo.inbar #island { overflow: visible; background: transparent; box-shadow: none; border-radius: 0 !important; }
+  #nimbo.inbar #island::before, #nimbo.inbar #island::after { display: none; }
+  #nimbo.inbar #char { top: calc(var(--barh) * .03); bottom: auto; left: calc(var(--barh) * -.36); width: calc(var(--barh) * 2.06); height: calc(var(--barh) * 1.2); }
+  #nimbo.inbar #apps { position: absolute; left: calc(var(--barh) * 1.3); bottom: 0; height: var(--barh); box-sizing: border-box; display: flex; flex-wrap: nowrap;
+    align-items: center; gap: 5px; padding: 0; margin: 0; background: none; border: 0; border-radius: 0; overflow: visible; animation: none; }
+  #nimbo.inbar #apps::after { display: none; }
+  #nimbo.inbar.appfocus #apps { display: flex !important; }
+  #nimbo.inbar #apps .pill { flex: none; white-space: nowrap; }
+  #nimbo.inbar #apps.compact .pill { padding-right: 7px; }
+  #nimbo.inbar #apps.compact .pill span { display: none; }
+  #nimbo.inbar #content { top: auto !important; bottom: calc(var(--barh) + 10px); left: calc(var(--f, 0) * (var(--w) - var(--cw)) + (1 - 2 * var(--f, 0)) * 12px); right: auto; width: var(--cw);
+    box-sizing: border-box; padding: 8px; border-radius: 16px; background: #000; animation: card-in .22s cubic-bezier(.3, 1.2, .4, 1);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .09); }
+  #nimbo.inbar.open #content { max-height: calc(100vh - var(--barh) - 30px); overflow-y: auto; }
+  #nimbo.inbar:not(.open) #content { display: none; }
+  @keyframes card-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+  /* Cada animación repinta la ventana entera (es transparente): en la barra las nubecitas de las pastillas quedan quietas, y trabajando
+     Nimbo ya se mueve (rebota), así que no respira a la vez. Con eso y la isla del alto de la barra, Nimbo en reposo bajó de ~50 % a ~13 % de un núcleo (medido el 13-dic). */
+  #nimbo.inbar svg.mini { animation: none; }
+  #nimbo:is(.state-working, .state-thinking, .state-needs) #breathe { animation: none; }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01s !important; transition-duration: .01s !important; } }
 
   /* ── Componentes nuevos (2026-10-24) ── */

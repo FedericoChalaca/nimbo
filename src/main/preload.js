@@ -44,7 +44,11 @@ contextBridge.exposeInMainWorld("nimbo", {
   onDragSnap: (fn) => ipcRenderer.on("drag-snap", (_e, edge) => fn(String(edge))), // arrastrando: el borde donde se pegaría ("" = flotando)
   dragStart: (d) => ipcRenderer.send("drag-start", d),
   slideStart: (d) => ipcRenderer.send("slide-start", d), // dentro de la barra de Nimbo: pasearse de lado ({ left, width } de la isla en la ventana)
-  onInBar: (fn) => ipcRenderer.on("in-bar", (_e, on) => fn(on === true)),
+  onInBar: (fn) => ipcRenderer.on("in-bar", (_e, h) => fn(Number(h) || 0)), // el alto de la barra de Nimbo en px de la página (0 = no está en ella)
+  startMenu: () => ipcRenderer.send("start-menu"), // en la barra, Nimbo es el botón de Inicio
+  barRow: (r) => ipcRenderer.send("bar-row", r), // { x, w } de la fila de Nimbo y sus pastillas (o null)
+  barPills: (list) => ipcRenderer.send("bar-pills", list), // las pastillas, para el menú de inicio
+  onOpenPill: (fn) => ipcRenderer.on("open-pill", (_e, id) => fn(String(id))),
   dragEnd: () => ipcRenderer.send("drag-end"),
   onDragAbort: (fn) => ipcRenderer.on("drag-abort", () => fn()),
   onWhatsapp: (fn) => ipcRenderer.on("whatsapp", (_e, d, alert) => fn(d, alert)),

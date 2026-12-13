@@ -14,7 +14,7 @@ const path = require("path");
 const { createOrchestrator, sessionTitle, sessionContext, claudeFound, listSessions, runClaude } = require("./orchestrator");
 const { createLol } = require("../integrations/lol");
 const { createLolWindow } = require("./lol-window");
-const { createTaskbar } = require("./taskbar");
+const { createTaskbar, BAR_H: TASKBAR_H } = require("./taskbar");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
@@ -143,7 +143,7 @@ function createWindow() {
     win.webContents.send("wake-on", prefs.wakeWord === true && !mini);
     win.webContents.send("dock", dockState().edge);
     win.webContents.send("anchor", dockState().pos);
-    win.webContents.send("in-bar", taskbar.on());
+    win.webContents.send("in-bar", inBarH());
     if (mini) win.webContents.send("mini", true); // tras recargar (cambio de idioma)
     if (plan) win.webContents.send("plan", planView(false)); // idem: la página recargada vuelve a tener el plan
     win.webContents.send("name", String(prefs.name ?? ""));
@@ -174,8 +174,8 @@ function createWindow() {
     if (drag?.slide) {
       // Paseándolo por la barra de Nimbo: solo de lado, sin salirse de la pantalla; los íconos de la barra le van haciendo campo
       const s = displayOf(dockState()).bounds;
-      const wx = Math.round(Math.min(s.x + s.width - drag.iw - drag.il, Math.max(s.x - drag.il, p.x - drag.gx)));
-      if (wx !== b.x) { win.setBounds({ x: wx, y: drag.y, width: drag.w, height: drag.h }); taskbar.setSlot(win.getBounds()); }
+      const wx = Math.round(Math.min(s.x + s.width - taskbar.sysW() - drag.iw - drag.il, Math.max(s.x - drag.il, p.x - drag.gx)));
+      if (wx !== b.x) { win.setBounds({ x: wx, y: drag.y, width: drag.w, height: drag.h }); taskbar.setSlot(slotOf(win.getBounds())); }
       return;
     }
     if (drag) {
@@ -210,6 +210,16 @@ function createWindow() {
 let drag = null;
 // Dentro de la barra de Nimbo se pasea de lado sin despegarse (la página manda dónde está la isla dentro de la ventana y cuánto mide,
 // en sus px); jalándolo hacia arriba la página pide el arrastre de siempre (drag-start) y se despega.
+// La parte de la barra que es de Nimbo: su fila (él y sus pastillas), no toda su ventana. barRow en px de la página desde el borde de la ventana.
+let barRow = null;
+const slotOf = (b) => (barRow ? { x: b.x + px(barRow.x), y: b.y, width: px(barRow.w), height: b.height } : b);
+const inBarH = () => (taskbar.on() ? TASKBAR_H / scale : 0); // el alto de la barra en px de la página (0 = Nimbo no está en ella)
+ipcMain.on("bar-row", (_e, r) => {
+  barRow = Number.isFinite(r?.x) && Number.isFinite(r?.w) && r.w > 0 ? { x: r.x, w: r.w } : null;
+  if (win && !win.isDestroyed() && !mini && !drag) taskbar.setSlot(slotOf(win.getBounds()));
+});
+ipcMain.on("start-menu", () => taskbar.start());
+ipcMain.on("bar-pills", (_e, list) => taskbar.setPills(list));
 ipcMain.on("slide-start", (_e, d) => {
   if (mini || drag || !taskbar.on() || dockState().edge !== "bottom" || ![d?.left, d?.width].every(Number.isFinite)) return;
   const wb = win.getBounds(), cur = screen.getCursorScreenPoint();
@@ -237,7 +247,7 @@ function finishDrag(fromHelper) {
     // Se queda donde lo soltaste: la posición a lo largo de la barra (0…1) con la que la isla cae justo ahí
     const b = win.getBounds(), a = displayOf(dockState()).workArea, { il, iw } = drag;
     drag = null;
-    const f = (b.x + il - a.x - px(14)) / Math.max(1, a.width - px(28) - iw);
+    const f = (b.x + il - a.x - px(14)) / Math.max(1, a.width - taskbar.sysW() - px(28) - iw);
     prefs.dock = { ...dockState(), pos: f < 0.03 ? 0 : f > 0.97 ? 1 : f };
     savePrefs();
     placeWindow();
@@ -264,7 +274,7 @@ function finishDrag(fromHelper) {
 ipcMain.on("win-height", (_e, h) => {
   h = Math.round(Number(h));
   if (!Number.isFinite(h)) return;
-  winH = Math.min(H + extraH(), Math.max(100, h));
+  winH = Math.min(H + extraH(), Math.max(taskbar.on() ? 30 : 100, h)); // en la barra, cerrada mide lo que la barra
   if (mini || drag || !win || win.isDestroyed()) return;
   const edge = dockState().edge;
   if (edge !== "top" && edge !== "bottom") return; // a los lados y flotando la ventana tiene tamaño fijo
@@ -297,6 +307,7 @@ function setScale(v) {
   if (v === scale || !win || win.isDestroyed()) return;
   scale = v;
   win.webContents.setZoomFactor(scale);
+  win.webContents.send("in-bar", inBarH()); // el alto de la barra en px de la página cambia con el zoom
   placeWindow();
 }
 function setSize(next) {
@@ -453,7 +464,9 @@ function dockBounds() {
   // Contra una esquina la ventana se corre 14 px hacia afuera de la pantalla (esa franja es transparente: son las "orejas" de la isla),
   // así la isla queda pegada al borde de verdad.
   const w = px(W + extraW()), h = px(winH), sideW = px(SIDE_W + extraW()), floatW = px(FLOAT_W + extraW()), floatH = px(FLOAT_H + extraH());
-  const rowX = () => Math.round(a.x + d.pos * (a.width - w) + (d.pos <= 0.03 ? -px(14) : d.pos >= 0.97 ? px(14) : 0));
+  // En la barra de Nimbo, la hora y los íconos del sistema (a la derecha) no son de Nimbo: se mueve en lo que queda
+  const aw = d.edge === "bottom" && taskbar.on() ? a.width - taskbar.sysW() : a.width;
+  const rowX = () => Math.round(a.x + d.pos * (aw - w) + (d.pos <= 0.03 ? -px(14) : d.pos >= 0.97 && aw === a.width ? px(14) : 0));
   if (d.edge === "top") return { x: rowX(), y: a.y, width: w, height: h };
   // Con la barra de Nimbo puesta la isla vive DENTRO de ella: pegada al borde de la pantalla (la franja de la barra ya no es área de trabajo)
   if (d.edge === "bottom") { const s = taskbar.on() ? displayOf(d).bounds : a; return { x: rowX(), y: s.y + s.height - h, width: w, height: h }; }
@@ -486,7 +499,7 @@ function placeWindow() {
   const { workArea: a } = screen.getPrimaryDisplay();
   if (!mini) {
     win.setBounds(dockBounds());
-    taskbar.setSlot(win.getBounds()); // los íconos de la barra le hacen campo a Nimbo
+    taskbar.setSlot(slotOf(win.getBounds())); // los íconos de la barra le hacen campo a Nimbo
     return;
   }
   const [v, h] = corner.split("-");
@@ -1461,10 +1474,17 @@ const taskbar = createTaskbar({
   display: () => displayOf(dockState()),
   active: () => process.platform === "win32" && prefs.taskbarMode === true && dockState().edge === "bottom" && !mini,
   iconOf, launch: launchPin, log: barraLog,
+  // Desde el menú de inicio: abrir una pastilla, escribirle a Nimbo o sus opciones
+  onAction: (name, id) => {
+    if (!win || win.isDestroyed()) return;
+    if (name === "pill") win.webContents.send("open-pill", id);
+    else if (name === "chat") win.webContents.send("quick-ask");
+    else if (name === "options") options.open();
+  },
   onShow: () => { if (win && !win.isDestroyed()) win.moveTop(); }, // Nimbo va encima de su barra
   onLayout: () => {
-    W = prefs.taskbarMode === true && !taskbar.on() ? 640 : 440;
-    if (win && !win.isDestroyed()) { placeWindow(); win.webContents.send("in-bar", taskbar.on()); }
+    W = prefs.taskbarMode === true ? (taskbar.on() ? 760 : 640) : 440; // en la barra, Nimbo y sus pastillas (con su nombre) a lo largo de ella
+    if (win && !win.isDestroyed()) { placeWindow(); win.webContents.send("in-bar", inBarH()); }
     sendTasks();
   },
 });
