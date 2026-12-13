@@ -559,6 +559,7 @@ ipcMain.on("reminder-snooze", (_e, id, min) => { reminders.snooze(String(id), Ma
 // Nimbo esté en mini o estés jugando).
 function checkReminders() {
   for (const r of reminders.takeDue()) {
+    taskbar?.closeStart?.();
     win?.webContents.send("reminder", r);
     alerts.notify("reminders", t("⏰ Recordatorio: {0}", r.text));
     if (Notification.isSupported()) new Notification({ title: t("Nimbo · recordatorio"), body: r.text, silent: mini }).show();
@@ -2038,6 +2039,7 @@ function present(me) {
     me.timer = setTimeout(() => me.finish(""), 10 * 60_000); // por WhatsApp se tarda más: hasta 10 min, luego la terminal pregunta
     remoteNeo.askPermission(summary, (d) => me.finish(d)).then((q) => { if (q) me.remoteQ = q; }).catch(() => {});
   }
+  taskbar?.closeStart?.();
   win.webContents.send("permission", { ...payload, rid: me.id });
   sendQueue();
 }

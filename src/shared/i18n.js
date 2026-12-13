@@ -204,6 +204,13 @@ const NIMBO_EN = {
   "nuevo": "new",
   // — Permisos —
   "{0} quiere usar {1}": "{0} wants to use {1}",
+  "Claude (chat {0}) quiere {1}": "Claude (chat {0}) wants to {1}",
+  "ejecutar un comando": "run a command",
+  "crear o reescribir un archivo": "create or overwrite a file",
+  "editar un archivo": "edit a file",
+  "abrir una página web": "open a web page",
+  "buscar en internet": "search the web",
+  "leer un archivo": "read a file",
   "una herramienta": "a tool",
   "Denegar": "Deny",
   "Siempre": "Always",

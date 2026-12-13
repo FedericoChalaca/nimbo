@@ -174,7 +174,7 @@ function layoutInBar() {
   if (chat.parentNode !== content) content.insertBefore(chat, answerBox);
   if (ticker.parentNode !== bar) bar.prepend(ticker, mailBtn, waBtn, pips);
   if (appsBox.parentNode !== wrap) wrap.append(appsBox);
-  const open = [...content.children].some((e) => !e.classList.contains("hidden"));
+  const open = [...content.children].some((e) => !e.classList.contains("hidden") && !e.classList.contains("appback")); // «← Volver» no se ve en la barra: solo no es una tarjeta
   root.classList.toggle("open", open);
   // Las pastillas con su nombre; si no caben, solo su nube y su número (el nombre sale al pasar el mouse)
   const lead = barH * 1.3, room = innerWidth - 28 - lead, pills = !appsBox.classList.contains("hidden") && appsBox.children.length > 0;
@@ -2053,6 +2053,10 @@ function closeAll() {
   hidePanel();
   toggleChat(false);
 }
+// En la barra, como los paneles de Windows: Escape cierra la tarjeta y un clic en otra ventana cierra la pastilla abierta
+// (el chat no: puede estar esperando la respuesta de Claude).
+addEventListener("keydown", (e) => { if (e.key === "Escape" && barMode()) { closeAll(); lastApps = ""; renderApps(); } });
+addEventListener("blur", () => { if (barMode() && openApp) { hidePanel(); lastApps = ""; renderApps(); relayout(); } });
 // Un clic abre/cierra el chat; varios seguidos son "cariños"; muchos lo marean.
 let clicks = 0;
 let clickTimer;
@@ -2143,17 +2147,24 @@ wrap.addEventListener("contextmenu", (e) => {
 const card = document.getElementById("card");
 const FIELDS = ["command", "file_path", "path", "url", "query", "pattern", "plan", "prompt", "description"];
 let cardRid = "";
+const PERM_VERB = { Bash: "ejecutar un comando", PowerShell: "ejecutar un comando", Write: "crear o reescribir un archivo", Edit: "editar un archivo", MultiEdit: "editar un archivo", NotebookEdit: "editar un archivo", WebFetch: "abrir una página web", WebSearch: "buscar en internet", Read: "leer un archivo" };
 api.onPermission((p) => {
   const input = p.tool_input ?? {};
   const field = FIELDS.find((k) => typeof input[k] === "string" && input[k].trim());
   // Se muestra el comando o archivo completo: aprobar "Bash" a ciegas no sirve de nada.
-  card.querySelector(".what").textContent = t("{0} quiere usar {1}", p.title || base(p.cwd ?? ""), p.tool_name ?? t("una herramienta"));
+  // En palabras de persona: quién pide (Claude, desde qué chat) y qué quiere hacer; si la herramienta es rara, su nombre
+  const verb = PERM_VERB[p.tool_name];
+  card.querySelector(".what").textContent = verb
+    ? t("Claude (chat {0}) quiere {1}", p.title || base(p.cwd ?? ""), t(verb))
+    : t("{0} quiere usar {1}", p.title || base(p.cwd ?? ""), p.tool_name ?? t("una herramienta"));
   hidePanel();
   // Completo y sin recortar a ciegas: el campo principal y, debajo, el resto de lo que manda
   // (p. ej. el contenido de un Write o el cambio de un Edit). Si es largo, la caja hace scroll.
-  const rest = Object.entries(input).filter(([k, v]) => k !== field && v !== undefined && v !== "")
+  // La descripción que escribe Claude va arriba como texto normal, sin la etiqueta técnica «— description —»
+  const desc = field !== "description" && typeof input.description === "string" ? input.description.trim() : "";
+  const rest = Object.entries(input).filter(([k, v]) => k !== field && !(desc && k === "description") && v !== undefined && v !== "")
     .map(([k, v]) => `— ${k} —\n${typeof v === "string" ? v : JSON.stringify(v, null, 1)}`);
-  card.querySelector(".cmd").textContent = [field ? input[field] : "", ...rest].filter(Boolean).join("\n\n").slice(0, 20000);
+  card.querySelector(".cmd").textContent = [desc, field ? input[field] : "", ...rest].filter(Boolean).join("\n\n").slice(0, 20000);
   card.querySelector(".cmd").scrollTop = 0;
   cardRid = p.rid;
   // "Siempre": Claude Code propone reglas (p. ej. Bash(npm test:*)); hook.js se las devuelve.
@@ -2168,12 +2179,15 @@ api.onPermission((p) => {
   rulesLine.classList.toggle("hidden", !rules.length);
   setState("needs");
   card.classList.remove("hidden");
+  cardShown = Date.now();
   SOUNDS.needs();
   logActivity("needs", p.title || base(p.cwd ?? ""), t("pidió permiso para {0}", p.tool_name ?? t("una herramienta")));
 });
+// Un clic que ya venía en camino (p. ej. al «Hecho» de un recordatorio, en el mismo sitio) no aprueba nada sin leerlo
+let cardShown = 0;
 card.addEventListener("click", (e) => {
   const d = e.target.dataset?.d;
-  if (d === undefined) return;
+  if (d === undefined || Date.now() - cardShown < 700) return;
   api.decide(d, cardRid);
   card.classList.add("hidden");
   const text = { allow: t("Aprobado ✓"), always: t("Aprobado para siempre ✓"), deny: t("Denegado ✋"), "": t("Te pregunta en la terminal") }[d];

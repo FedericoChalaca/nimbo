@@ -154,6 +154,8 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
     sysW: () => (on ? sysW : 0),
     /** Abrir o cerrar el menú de inicio (clic en Nimbo, que vive en la barra). */
     start: () => { if (on) toggleStart(); },
+    /** Llega algo que pide atención (permiso, recordatorio): el menú de inicio no lo tapa. */
+    closeStart: () => { if (alive(pop) && pop.isVisible()) pop.hide(); },
     /** Las pastillas de Nimbo para el menú de inicio: [{ id, name, color, badge }]. */
     setPills(list) {
       pills = (Array.isArray(list) ? list : []).slice(0, 20).map((p) => ({ id: String(p?.id ?? "").slice(0, 24), name: String(p?.name ?? "").slice(0, 40),
