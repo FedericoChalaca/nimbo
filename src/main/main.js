@@ -1056,16 +1056,20 @@ ipcMain.handle("chat-cmd", (_e, action, value) => {
   }
   return null;
 });
-// La isla no roba el teclado: acepta foco solo mientras escribes en el chat o tienes abierta una pastilla en la barra (así Escape
-// la cierra y un clic en otra ventana la cierra, como los paneles de Windows).
-const wantsFocus = { chat: false, pill: false };
-function islandFocus(which, open) {
-  wantsFocus[which] = !!open;
-  win.setFocusable(wantsFocus.chat || wantsFocus.pill);
+// La isla no roba el teclado: acepta foco solo mientras escribes en el chat. Al cambiar eso Windows puede bajarla de nivel y dejarla
+// DEBAJO de la barra de Nimbo (desaparecía): se vuelve a poner encima.
+ipcMain.on("chat-open", (e, open) => {
+  if (!fromIsland(e)) return;
+  win.setFocusable(!!open);
   if (open) win.focus();
-}
-ipcMain.on("chat-open", (e, open) => { if (fromIsland(e)) islandFocus("chat", open); });
-ipcMain.on("pill-open", (e, open) => { if (fromIsland(e)) islandFocus("pill", open); });
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.moveTop();
+});
+// Una pastilla abierta en la barra se cierra cuando pasas a otra ventana (clic en un programa, en el escritorio…), como los paneles de
+// Windows. Sin darle el foco a la isla (eso la escondía): se mira qué ventana está al frente según el lector de ventanas.
+const fgOf = (apps) => apps.flatMap((a) => a.windows ?? []).find((w) => w.fg)?.h ?? "";
+let pillFg = null; // la ventana que estaba al frente cuando abriste la pastilla (null = no hay pastilla abierta)
+ipcMain.on("pill-open", (e, open) => { if (fromIsland(e)) pillFg = open ? fgOf(lastApps) : null; });
 
 // --- "Oye Nimbo" (wake.js): el reconocedor de Windows escucha SOLO la frase de activación; al oírla, la isla abre el chat y dicta. ---
 // Apagado hasta que lo actives (prefs.wakeWord). Mientras dictas y en modo mini no escucha (se apaga el proceso, no se ignora).
@@ -1463,6 +1467,7 @@ const windows = createWindows({
     // Un programa anclado guarda su identificador de la Tienda la primera vez que se ve abierto (para poder abrirlo cerrado).
     for (const p of taskbarPins()) { const a = apps.find((x) => x.key === p.key); if (a?.aumid && !p.aumid) { p.aumid = a.aumid; savePrefs(); } }
     lastApps = apps;
+    if (pillFg !== null && fgOf(apps) !== pillFg) { pillFg = null; win?.webContents.send("close-pill"); }
     attention.update(apps);
     sendTasks();
   },

@@ -69,7 +69,7 @@ function layout() {
     fitWindow(480);
     return;
   }
-  // Con una pastilla abierta en la barra la ventana acepta el teclado (Escape) y se entera si haces clic en otra (blur)
+  // Con una pastilla abierta en la barra main mira si pasas a otra ventana (para cerrarla)
   const pf = barMode() && !!openApp;
   if (pf !== pillFocused) { pillFocused = pf; api.pillOpen?.(pf); }
   if (barMode()) return layoutInBar();
@@ -2056,10 +2056,10 @@ function closeAll() {
   hidePanel();
   toggleChat(false);
 }
-// En la barra, como los paneles de Windows: Escape cierra la tarjeta y un clic en otra ventana cierra la pastilla abierta
-// (el chat no: puede estar esperando la respuesta de Claude).
+// En la barra, como los paneles de Windows: Escape cierra la tarjeta (cuando la isla tiene el teclado: con el chat) y pasar a otra
+// ventana cierra la pastilla abierta (main lo ve en el lector de ventanas; el chat no se cierra: puede estar esperando a Claude).
 addEventListener("keydown", (e) => { if (e.key === "Escape" && barMode()) { closeAll(); lastApps = ""; renderApps(); } });
-addEventListener("blur", () => { if (barMode() && openApp) { hidePanel(); lastApps = ""; renderApps(); relayout(); } });
+api.onClosePill?.(() => { if (barMode() && openApp) { hidePanel(); lastApps = ""; renderApps(); relayout(); } });
 // Un clic abre/cierra el chat; varios seguidos son "cariños"; muchos lo marean.
 let clicks = 0;
 let clickTimer;
