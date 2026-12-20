@@ -3,6 +3,7 @@
 // por encima de todo lo que no esté «siempre encima», y la ventana del fondo quedaría tapada. Lo compila windows.js (ensureExe) con el csc.exe que trae Windows y lo
 // lanza main/desk.js.
 // Órdenes por la entrada estándar:  desk <hwnd> [1]   (1 = dejarla arriba: estás organizando los widgets)  ·  desk 0 = soltarla
+// A cada orden responde «ok» por la salida cuando la ventana ya quedó en su sitio (desk.js espera eso para mostrar las fichas).
 // Argumento: el id del proceso de Nimbo. Solo toca ventanas de ESE proceso, y si Nimbo deja de existir o cierra la entrada, se cierra.
 using System;
 using System.Diagnostics;
@@ -30,8 +31,9 @@ static class Escritorio {
   static readonly IntPtr TOP = IntPtr.Zero, BOTTOM = new IntPtr(1), TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
 
   static readonly object gate = new object();
-  static IntPtr desk = IntPtr.Zero;
+  static volatile IntPtr desk = IntPtr.Zero;
   static bool keepUp = false;
+  static bool fresh = false; // acaba de llegar una orden: recién abierta, la ventana está encima de todo
   static volatile bool lifted = false; // «Mostrar escritorio» está puesto: hay que mirar seguido (que siga encima del escritorio, y bajarla a tiempo)
   static uint parent = 0;
 
@@ -58,7 +60,7 @@ static class Escritorio {
     IntPtr d = desk;
     if (d == IntPtr.Zero || !IsWindow(d)) { desk = IntPtr.Zero; lifted = false; return; }
     IntPtr host = IntPtr.Zero, lastTop = IntPtr.Zero, prev = IntPtr.Zero;
-    bool seenDesk = false, under = false, raised = false, appUnder = false;
+    bool seenDesk = false, under = false, raised = false, appUnder = false, topBelow = false;
     EnumWindows((h, l) => { // de arriba hacia abajo
       if (h == d) { seenDesk = true; if (host != IntPtr.Zero) under = true; return true; } // quedó debajo del escritorio: no se ve
       bool vis = IsWindowVisible(h);
@@ -68,7 +70,7 @@ static class Escritorio {
       if (deskClass && FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) { host = h; return true; }
       prev = h; // la última ventana antes del escritorio: detrás de ella es «justo encima del escritorio»
       if (deskClass || !vis) return true;
-      if ((GetWindowLong(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) { if (!IsIconic(h)) lastTop = h; }
+      if ((GetWindowLong(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) { if (!IsIconic(h)) { lastTop = h; if (seenDesk && !Cloaked(h)) topBelow = true; } }
       else if (seenDesk && IsApp(h)) appUnder = true; // un programa quedó debajo de los widgets: hay que volver al fondo
       return true;
     }, IntPtr.Zero);
@@ -78,11 +80,13 @@ static class Escritorio {
     lifted = shown;
     if (keepUp && !shown) { // organizando: encima de tus programas, pero debajo de las demás «siempre encima» (Nimbo y su barra quedan arriba)
       if (!up) { SetWindowPos(d, TOPMOST, 0, 0, 0, 0, FLAGS); if (lastTop != IntPtr.Zero) SetWindowPos(d, lastTop, 0, 0, 0, 0, FLAGS); }
+      else if (topBelow) SetWindowPos(d, lastTop, 0, 0, 0, 0, FLAGS); // quedó delante de otra «siempre encima» (la que tenía delante se cerró justo entonces)
       return;
     }
     if (up) SetWindowPos(d, NOTOPMOST, 0, 0, 0, 0, FLAGS); // queda encima de todas las ventanas corrientes
     if (host != IntPtr.Zero && under) SetWindowPos(d, prev != IntPtr.Zero ? prev : TOP, 0, 0, 0, 0, FLAGS); // justo encima del escritorio
-    else if (appUnder || ended || (up && !shown)) SetWindowPos(d, BOTTOM, 0, 0, 0, 0, FLAGS);
+    else if (appUnder || ended || ((up || fresh) && !shown)) SetWindowPos(d, BOTTOM, 0, 0, 0, 0, FLAGS);
+    fresh = false;
   }
 
   static void Main(string[] args) {
@@ -90,6 +94,8 @@ static class Escritorio {
     var reader = new Thread(() => {
       string line;
       var input = new System.IO.StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+      var output = Console.OpenStandardOutput();
+      var ok = Encoding.ASCII.GetBytes("ok\n");
       while ((line = input.ReadLine()) != null) {
         var p = line.Trim().Split(' ');
         long v;
@@ -97,21 +103,24 @@ static class Escritorio {
         var h = new IntPtr(v);
         uint pid = 0;
         if (v != 0) { GetWindowThreadProcessId(h, out pid); if (!IsWindow(h) || pid != parent) continue; } // solo ventanas de Nimbo
-        lock (gate) { desk = h; keepUp = p.Length > 2 && p[2] == "1"; try { Tick(); } catch { } }
+        lock (gate) { desk = h; keepUp = p.Length > 2 && p[2] == "1"; fresh = true; try { Tick(); } catch { } }
+        try { output.Write(ok, 0, ok.Length); output.Flush(); } catch { }
       }
       Environment.Exit(0); // Nimbo cerró la entrada
     }) { IsBackground = true };
     reader.Start();
     // Recorrer todas las ventanas 4 veces por segundo costaba 0,5 % de un núcleo (medido). El orden solo se revisa cuando puede haber
-    // cambiado: al cambiar la ventana que está al frente («Mostrar escritorio» pone al frente el escritorio) y un segundo más, mientras
-    // la ventana siga levantada, y por si acaso cada 2 s. Preguntar cuál está al frente no cuesta nada.
+    // cambiado: al cambiar la ventana que está al frente o las dos vecinas de la de los widgets (con el escritorio ya al frente,
+    // «Mostrar escritorio» no cambia la primera pero sí las segundas) y un segundo más, mientras el escritorio siga mostrado, y por
+    // si acaso cada 2 s. Preguntar esas tres cosas no cuesta nada.
     // ponytail: sondeo; si algún día se nota el cuarto de segundo al mostrar el escritorio, SetWinEventHook(EVENT_SYSTEM_FOREGROUND)
-    IntPtr lastFg = IntPtr.Zero;
+    IntPtr lastFg = IntPtr.Zero, lastBelow = IntPtr.Zero, lastAbove = IntPtr.Zero;
     int burst = 0;
     for (int n = 0; ; n++) {
       if (parent != 0 && n % 8 == 0) { try { Process.GetProcessById((int)parent); } catch { Environment.Exit(0); } }
-      IntPtr fg = GetForegroundWindow();
-      if (fg != lastFg) { lastFg = fg; burst = 4; }
+      IntPtr d = desk, fg = GetForegroundWindow();
+      IntPtr below = d == IntPtr.Zero ? IntPtr.Zero : GetWindow(d, 2), above = d == IntPtr.Zero ? IntPtr.Zero : GetWindow(d, 3);
+      if (fg != lastFg || below != lastBelow || above != lastAbove) { lastFg = fg; lastBelow = below; lastAbove = above; burst = 4; }
       if (burst > 0 || lifted || n % 8 == 0) { if (burst > 0) burst--; lock (gate) { try { Tick(); } catch { } } }
       Thread.Sleep(250);
     }

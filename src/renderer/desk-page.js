@@ -158,8 +158,8 @@
       if (!editing || e.button !== 0 || e.target.closest(".dk-tools")) return;
       e.preventDefault();
       const from = { x: node.offsetLeft - e.clientX, y: node.offsetTop - e.clientY }; // desde donde se ve, no desde donde quedó guardada
-      const move = (ev) => place(tile, Math.round((from.x + ev.clientX) / GRID) * GRID, Math.round((from.y + ev.clientY) / GRID) * GRID);
-      const drop = () => { node.classList.remove("drag"); node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", drop); node.removeEventListener("pointercancel", drop); changed(); };
+      const move = (ev) => { if (ev.pointerId === e.pointerId) place(tile, Math.round((from.x + ev.clientX) / GRID) * GRID, Math.round((from.y + ev.clientY) / GRID) * GRID); };
+      const drop = (ev) => { if (ev.pointerId !== e.pointerId) return; node.classList.remove("drag"); node.removeEventListener("pointermove", move); node.removeEventListener("pointerup", drop); node.removeEventListener("pointercancel", drop); changed(); };
       node.setPointerCapture(e.pointerId);
       node.classList.add("drag");
       node.addEventListener("pointermove", move);
@@ -189,15 +189,18 @@
     end.append(button("off", t("Apagar los widgets del escritorio"), "", () => api.off()), button("done", t("Listo"), "", () => api.edit(false)));
     dock.replaceChildren(el("h2", "", t("Organiza tu escritorio")), el("p", "", t("Arrastra cada widget a su sitio. La rueda del mouse (o − +) le cambia el tamaño y ◐ le quita el fondo.")), ...(more.children.length ? [more] : []), end);
   }
+  let ready = false; // las fichas ya están puestas
   function setEdit(on) {
     editing = on === true;
-    document.body.classList.toggle("edit", editing);
+    document.body.classList.toggle("edit", editing); // el velo, de una vez: main ya le dio toda la pantalla a esta ventana
+    if (!ready) return; // cargando: la franja y las fichas salen al terminar, con lo último que haya dicho main
     drawDock();
     report();
   }
 
   async function init() {
     const state = (await api.state().catch(() => null)) ?? { items: null, edit: false };
+    setEdit(state.edit === true);
     await W.refresh().catch(() => {}); // con el clima ya puesto las fichas miden lo que van a medir
     media = await api.media().catch(() => null);
     W.setPomo(await api.pomo().catch(() => null));
@@ -214,7 +217,8 @@
       for (const tile of made) { place(tile, innerWidth - tile.node.offsetWidth - 32, y); y = tile.item.y + tile.node.offsetHeight + 16; }
       api.save(items);
     }
-    setEdit(state.edit === true);
+    ready = true;
+    setEdit(editing); // no `state.edit`: mientras cargaba pudo llegar «organizar» (o «listo»), y main se queda con lo último
     setTimeout(report, 500); // por si alguna ficha terminó de medirse después
   }
 
@@ -226,7 +230,9 @@
   addEventListener("resize", () => { for (const tile of tiles.values()) place(tile, tile.item.x, tile.item.y, false); report(); });
   // Clic derecho en una ficha: organizar. Organizando, clic derecho o clic en el fondo: listo.
   addEventListener("contextmenu", (e) => { e.preventDefault(); if (editing || e.target.closest(".dk-tile")) api.edit(!editing); });
-  addEventListener("pointerdown", (e) => { if (editing && e.button === 0 && !e.target.closest(".dk-tile, #dock")) api.edit(false); });
+  // (sin organizar, un clic fuera de las fichas no debería llegar: la ventana está recortada a ellas. Si llega, main cree que se está
+  // organizando y esta página no: se le dice que no, y la ventana vuelve a dejar pasar los clics)
+  addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.target.closest(".dk-tile, #dock")) api.edit(false); });
   // Tapada por tus programas la página queda en pausa (widgets.js apaga su reloj): al volver a verse, se pone al día
   document.addEventListener("visibilitychange", () => { if (document.hidden) return; W.render(); drawMine(); report(); });
   setInterval(() => { if (document.hidden) return; const now = new Date(); drawAnalog(now); if (now.getSeconds() === 0) drawDay(now); }, 1000);

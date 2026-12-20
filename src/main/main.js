@@ -1011,7 +1011,8 @@ ipcMain.handle("widgets-city", async (e, name) => {
   desk.refresh();
   return { city: c.label, weather: await weatherNow() };
 });
-const readNote = () => { try { return fs.readFileSync(noteFile, "utf8").slice(0, 20_000); } catch { return ""; } };
+// "" = todavía no hay nota · null = la hay pero no se pudo leer (la tarjeta no deja escribir: guardaría encima)
+const readNote = () => { try { return fs.readFileSync(noteFile, "utf8").slice(0, 20_000); } catch (e) { return e.code === "ENOENT" ? "" : null; } };
 ipcMain.handle("note", (e) => (fromIsland(e) ? readNote() : ""));
 ipcMain.on("note-set", (e, text) => {
   if (!fromIsland(e)) return;

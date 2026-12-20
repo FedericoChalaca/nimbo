@@ -460,6 +460,7 @@ function waViewed() {
   waOpenedAt = 0;
   if (read) api.whatsappDismiss();
 }
+let cardKeys = false; // la isla tomó el teclado para un cuadro de texto de una tarjeta
 function hidePanel() {
   if (openApp === "wa") waViewed();
   taskBox.classList.add("hidden");
@@ -473,6 +474,8 @@ function hidePanel() {
   pillFocus = false;
   root.classList.remove("appfocus");
   appBack.remove();
+  // Si la tarjeta que se cierra tenía el teclado, se devuelve aquí: un cuadro que desaparece con el foco no avisa (no hay `focusout`)
+  if (cardKeys) { cardKeys = false; if (chat.classList.contains("hidden") && setupBox.classList.contains("hidden")) api.chatOpen(false); }
   if (barMode()) renderApps(); // la pastilla que estaba abierta deja de verse marcada
 }
 const lines = (text, max) => String(text ?? "").replace(/\r/g, "").split("\n").slice(0, max);
@@ -1448,11 +1451,12 @@ document.addEventListener("pointerdown", (e) => {
   const boxEl = e.target.closest?.(TYPING);
   if (!boxEl || boxEl === msg || !e.target.closest("#appview")) return;
   api.chatOpen(true);
+  cardKeys = true;
   setTimeout(() => boxEl.focus(), 60);
 });
 document.addEventListener("focusout", (e) => {
   if (!e.target.matches?.(TYPING) || e.target === msg || !e.target.closest("#appview")) return;
-  setTimeout(() => { if (!document.activeElement?.matches?.(TYPING) && chat.classList.contains("hidden") && setupBox.classList.contains("hidden")) api.chatOpen(false); }, 80);
+  setTimeout(() => { if (!document.activeElement?.matches?.(TYPING) && chat.classList.contains("hidden") && setupBox.classList.contains("hidden")) { cardKeys = false; api.chatOpen(false); } }, 80);
 });
 const loadAgenda = () => api.agenda?.().then((a) => { agenda = Array.isArray(a) ? a : null; renderApps(); if (openApp === "agenda") renderAppView(); }).catch(() => {});
 setTimeout(loadAgenda, 6000);

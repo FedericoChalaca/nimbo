@@ -59,14 +59,20 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
         const exe = ensureExe(binDir, path.join(__dirname, "..", "integrations", "escritorio.cs"), "escritorio");
         const child = spawn(exe, [String(process.pid)], { windowsHide: true });
         child.stdin.on("error", () => {});
-        child.on("error", (e) => log("escritorio: " + e.message));
         // Si se cae con los widgets puestos se relanza (pocas veces: en bucle sería peor). Sin él nada la deja en el fondo: se quitan.
-        child.on("exit", () => {
+        // Si ni siquiera arranca (un antivirus lo borró o lo bloqueó) llega `error` y nunca `exit`: es lo mismo.
+        const gone = (why) => {
           if (keeper !== child) return;
           keeper = null;
+          if (why) log("escritorio: " + why);
           if (!alive()) return;
           if (++keeperFails <= 5) setTimeout(keep, 3000); else { log("escritorio: el ayudante se cae; quito los widgets del escritorio hasta el próximo arranque"); close(); }
-        });
+        };
+        child.on("error", (e) => gone(e.message));
+        child.on("exit", () => gone());
+        // Responde a cada orden cuando la ventana ya quedó en su sitio. Recién abierta está encima de todo: sus fichas solo se muestran
+        // cuando él ya la mandó al fondo (si nunca responde no se muestran: mejor eso que unas fichas encima de tus ventanas).
+        child.stdout.on("data", () => { if (keeper === child && alive() && !placed) { placed = true; applyShape(); } });
         keeper = child;
       }
       keeper.stdin.write(`desk ${win.getNativeWindowHandle().readUInt32LE(0)} ${edit ? 1 : 0}\n`);
@@ -97,11 +103,12 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
     me.setShape(NONE); // hasta que esté en el fondo no tapa nada
     me.once("ready-to-show", () => {
       me.showInactive();
+      applyShape(); // organizando, de una vez toda la ventana; si no, nada hasta que el ayudante responda (keep)
       keep();
-      // Mostrarla la deja un instante encima de todo: sus fichas solo aparecen cuando el ayudante ya la mandó al fondo (organizando, de una vez)
-      setTimeout(() => { if (win === me && alive()) { placed = true; applyShape(); } }, edit ? 0 : 700);
+      setTimeout(() => { if (win === me && alive() && !placed && !edit) log("escritorio: el ayudante no respondió; los widgets no se muestran"); }, 6000);
     });
-    me.on("closed", () => { if (win === me) win = null; });
+    // Si algo la cierra desde fuera, que el siguiente «Mostrarlos» no herede el modo de organizar ni un ayudante pendiente de esta ventana
+    me.on("closed", () => { if (win !== me) return; win = null; edit = false; placed = false; release(); onChange(); });
     me.loadURL(url());
   }
   function close() {
@@ -131,7 +138,8 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
   ipcMain.handle("desk-state", (e) => (mine(e) ? { items: state.items, edit } : null));
   ipcMain.on("desk-save", (e, items) => { if (!mine(e)) return; state = cleanDesk({ on: true, items }); save(state); });
   ipcMain.on("desk-shape", (e, list) => { if (!mine(e)) return; const b = win.getBounds(); rects = cleanRects(list, b.width, b.height, win.webContents.getZoomFactor()); applyShape(); });
-  ipcMain.on("desk-edit", (e, on) => { if (mine(e)) setEdit(on); });
+  // Si la página pide el modo en el que main ya está, se le repite el estado: así vuelven a coincidir si alguna vez se descuadran
+  ipcMain.on("desk-edit", (e, on) => { if (!mine(e)) return; if (edit === (on === true)) tell(); else setEdit(on); });
   ipcMain.on("desk-off", (e) => { if (mine(e)) toggle(false); });
   ipcMain.on("desk-card", (e) => { if (!mine(e)) return; setEdit(false); openCard(); });
   ipcMain.handle("desk-widgets", (e) => (mine(e) ? data.widgets() : null));

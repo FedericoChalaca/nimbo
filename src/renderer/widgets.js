@@ -113,6 +113,7 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
         cityBusy = false;
         if (!r || r.error) cityError = r?.error === "notfound" ? t("No encontré esa ciudad. Prueba con otro nombre.") : t("Sin conexión: no pude buscarla.");
         else { data.city = r.city; data.weather = r.weather; cityEdit = false; onBadge(); }
+        input.blur(); // antes de quitarlo: un cuadro que desaparece con el foco no avisa, y la isla se quedaría con el teclado
         drawWeather();
       };
       const rows = [el("h3", "", t("Clima")), form, el("p", cityError ? "wg-note err" : "wg-note", cityError || t("Se consulta en Open-Meteo: solo viaja el nombre de la ciudad."))];
@@ -234,6 +235,18 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
   note.addEventListener("blur", () => { if (noteTimer) saveNote(); });
   noteBox.append(note);
   if (desk) { note.readOnly = true; note.tabIndex = -1; note.placeholder = t("Tu nota rápida: tócala para escribir"); noteBox.onclick = () => api.openCard(); }
+  const NOTE_HINT = note.placeholder;
+  // `null` = hay nota pero no se pudo leer (otro programa la tiene abierta): no se deja escribir, para no guardarle encima.
+  // Se vuelve a intentar cada vez que se pinta la tarjeta.
+  function loadNote(text) {
+    if (noteLoaded) return;
+    const failed = text === null || text === undefined;
+    note.disabled = failed;
+    note.placeholder = failed ? t("No pude leer tu nota ahora mismo.") : NOTE_HINT;
+    if (failed) return;
+    note.value = String(text);
+    noteLoaded = true;
+  }
 
   const lay = el("div", "wg-lay");
   lay.append(clockBox, weatherBox, sysBox, pomoBox, noteBox);
@@ -257,9 +270,10 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
   async function refresh() {
     const d = await api.widgets().catch(() => null);
     if (!d) return;
-    const had = data.weather?.temp;
+    const had = data.weather?.temp, before = JSON.stringify([data.city, data.weather]);
     data = { city: String(d.city ?? ""), weather: d.weather ?? null, sys: d.sys ?? data.sys };
-    if (!cityEdit && !cityBusy) drawWeather();
+    // Solo si cambió: repintar crea un cuadro de ciudad nuevo, y sin ciudad puesta borraba lo que estabas escribiendo en él
+    if (!cityEdit && !cityBusy && JSON.stringify([data.city, data.weather]) !== before) drawWeather();
     drawSys();
     if (had !== data.weather?.temp) onBadge();
   }
@@ -269,7 +283,7 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
     root,
     /** Cada pieza suelta, para los widgets del escritorio (desk-page.js las reparte en sus fichas). */
     parts: { clock: clockHead, cal: calPart, weather: weatherBox, sys: sysBox, pomo: pomoBox, note: noteBox },
-    setNote(text) { note.value = String(text ?? ""); noteLoaded = true; },
+    setNote(text) { noteLoaded = false; loadNote(String(text ?? "")); },
     /** El temporizador tal como lo dejó la otra página (se guarda, pero no se le devuelve: sin eco). */
     setPomo(raw) { pomo = pomoLoad(raw); try { storage.setItem("nimbo.pomo", JSON.stringify(pomo)); } catch {} drawPomo(); onBadge(); if (pomo.endsAt) ensureTick(); },
     today,
@@ -279,7 +293,7 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
     /** La tarjeta (siempre el mismo elemento: lo que estés escribiendo no se pierde al repintar). */
     render() {
       drawClock(); drawWeather(); drawSys(); drawPomo();
-      if (!noteLoaded) api.note().then((text) => { if (!noteLoaded) { note.value = String(text ?? ""); noteLoaded = true; } }).catch(() => { noteLoaded = true; });
+      if (!noteLoaded) api.note().then(loadNote, () => loadNote(null));
       refresh();
       ensureTick();
       return root;

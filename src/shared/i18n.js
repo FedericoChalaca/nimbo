@@ -818,6 +818,7 @@ const NIMBO_EN = {
   "Pon estos widgets sobre tu escritorio y organízalos a tu gusto": "Put these widgets on your desktop and arrange them your way",
   "Elige tu ciudad en la pastilla Widgets": "Pick your city in the Widgets pill",
   "Tu nota rápida: tócala para escribir": "Your quick note: click it to write",
+  "No pude leer tu nota ahora mismo.": "Couldn't read your note right now.",
   "Widgets en el escritorio": "Desktop widgets",
   "Mostrarlos": "Show them",
   "Organizarlos…": "Arrange them…",
