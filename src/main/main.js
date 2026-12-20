@@ -18,6 +18,7 @@ const { createTaskbar, BAR_H: TASKBAR_H } = require("./taskbar");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
+const { shellIcons } = require("../integrations/startapps");
 const { createVitals } = require("./vitals");
 const { createAttention } = require("./attention");
 const { createHealth, googleBootIssue } = require("./health");
@@ -193,6 +194,7 @@ function createWindow() {
     const x = Math.round((p.x - b.x) / scale);
     const y = Math.round((p.y - b.y) / scale);
     const inside = !ghostTimer && hitRects.some((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+    cursorOver = inside;
     if (inside !== over) {
       over = inside;
       win.setIgnoreMouseEvents(!inside);
@@ -286,6 +288,7 @@ ipcMain.on("win-height", (_e, h) => {
 
 // Zonas tocables (la nube y las cajas visibles), en coordenadas de la ventana.
 let hitRects = [];
+let cursorOver = false; // ¿el cursor está sobre una parte tocable de Nimbo? (lo actualiza el bucle del cursor)
 ipcMain.on("hit-rects", (_e, rects) => {
   if (Array.isArray(rects)) hitRects = rects.filter((r) => [r?.x, r?.y, r?.w, r?.h].every(Number.isFinite));
 });
@@ -1065,11 +1068,16 @@ ipcMain.on("chat-open", (e, open) => {
   win.setAlwaysOnTop(true, "screen-saver");
   win.moveTop();
 });
-// Una pastilla abierta en la barra se cierra cuando pasas a otra ventana (clic en un programa, en el escritorio…), como los paneles de
-// Windows. Sin darle el foco a la isla (eso la escondía): se mira qué ventana está al frente según el lector de ventanas.
+// Una pastilla abierta en la barra se cierra como los paneles de Windows: con un clic fuera de Nimbo, con Escape o al pasar a otra
+// ventana. Sin darle el foco a la isla (eso la escondía): el lector de ventanas avisa el clic o la tecla (onPress) y qué ventana está
+// al frente (onApps). Hasta la 0.9.64 se cerraba sola a los 0,7 s de sacar el mouse y un clic en la misma ventana no la cerraba.
 const fgOf = (apps) => apps.flatMap((a) => a.windows ?? []).find((w) => w.fg)?.h ?? "";
 let pillFg = null; // la ventana que estaba al frente cuando abriste la pastilla (null = no hay pastilla abierta)
-ipcMain.on("pill-open", (e, open) => { if (fromIsland(e)) pillFg = open ? fgOf(lastApps) : null; });
+ipcMain.on("pill-open", (e, open) => {
+  if (!fromIsland(e)) return;
+  pillFg = open ? fgOf(lastApps) : null;
+  if (open) windows.watchPress(); else windows.noPress();
+});
 
 // --- "Oye Nimbo" (wake.js): el reconocedor de Windows escucha SOLO la frase de activación; al oírla, la isla abre el chat y dicta. ---
 // Apagado hasta que lo actives (prefs.wakeWord). Mientras dictas y en modo mini no escucha (se apaga el proceso, no se ignora).
@@ -1305,6 +1313,15 @@ async function iconOf(file) {
   if (!iconCache.has(file)) iconCache.set(file, (async () => (await storeLogo(file)) || (/\\AppxManifest\.xml$/i.test(file) ? "" : app.getFileIcon(file, { size: "normal" }).then((i) => (i.isEmpty() ? "" : i.toDataURL())).catch(() => "")))());
   return iconCache.get(file);
 }
+// Los accesos directos del menú de inicio le piden su ícono a Windows, todos de una vez (iconos.cs): para un .lnk app.getFileIcon devuelve
+// la hoja con flecha de «acceso directo», la misma para todos (hasta la 0.9.64 el menú de inicio salía con todos los programas iguales).
+// El que Windows no reconozca queda sin ícono (la página pinta su inicial).
+async function warmIcons(files) {
+  const need = [...new Set(files.filter((f) => /\.lnk$/i.test(f ?? "") && !iconCache.has(f)))];
+  if (!need.length) return;
+  const got = await shellIcons(need, path.join(app.getPath("userData"), "bin"));
+  for (const f of need) iconCache.set(f, Promise.resolve(got.get(f) ?? ""));
+}
 // Cuando una app de la Tienda se actualiza, su carpeta cambia (lleva la versión en el nombre) y la que Nimbo tenía guardada deja de existir
 // (0.9.62: Apple Music, Xbox y Claude salían con el logo de Edge). Se le pregunta a Windows dónde quedó y se corrige el anclado.
 const packageDirs = new Map(); // nombre del paquete → su carpeta de ahora
@@ -1462,6 +1479,12 @@ const windows = createWindows({
   log: barraLog,
   onLeftUp: () => { finishDrag(true); endResize(); }, // soltaron el botón: si la página no se enteró, se suelta igual
   onBar: (s) => taskbar.setState(s),
+  onPress: (kind) => {
+    if (pillFg === null) return;
+    if (kind === "mouse" && cursorOver) return windows.watchPress(); // clic dentro de Nimbo (otra pastilla, la tarjeta): sigue abierta
+    pillFg = null;
+    win?.webContents.send("close-pill");
+  },
   hide: true, // el auto-ocultar solo no basta: con un botón parpadeando la barra de Windows se queda a la vista
   onApps: (apps) => {
     // Un programa anclado guarda su identificador de la Tienda la primera vez que se ve abierto (para poder abrirlo cerrado).
@@ -1487,7 +1510,7 @@ const taskbar = createTaskbar({
   helper: windows,
   display: () => displayOf(dockState()),
   active: () => process.platform === "win32" && prefs.taskbarMode === true && dockState().edge === "bottom" && !mini,
-  iconOf, launch: launchPin, log: barraLog,
+  iconOf, warmIcons, launch: launchPin, log: barraLog,
   // Desde el menú de inicio: abrir una pastilla, escribirle a Nimbo o sus opciones
   onAction: (name, id) => {
     if (!win || win.isDestroyed()) return;
@@ -2009,7 +2032,18 @@ function menuTemplate() {
     { id: "quit", label: t("Salir"), click: () => app.quit() },
   ];
 }
-const buildMenu = () => Menu.buildFromTemplate(menuTemplate());
+// El menú rápido (clic derecho en Nimbo y en su ícono de la bandeja): lo de todos los días a la vista y el resto en «Más opciones».
+// (Hasta la 0.9.64 eran los 32 renglones seguidos: no cabía en la pantalla y había que bajar con una flecha.)
+const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "update-now"], ["mini", "taskbar", "dock", "theme", "mute"]];
+function quickMenu() {
+  const all = menuTemplate().filter((m) => m.type !== "separator" && m.visible !== false);
+  const pick = (id) => all.find((m) => m.id === id);
+  const out = [];
+  for (const group of QUICK) { const items = group.map(pick).filter(Boolean); if (items.length) out.push(...items, { type: "separator" }); }
+  const rest = all.filter((m) => m.id !== "quit" && !QUICK.flat().includes(m.id));
+  return [...out, { label: t("Más opciones"), submenu: rest }, { type: "separator" }, pick("quit")];
+}
+const buildMenu = () => Menu.buildFromTemplate(quickMenu());
 ipcMain.on("menu", () => buildMenu().popup({ window: win }));
 // La ventana de opciones (botón ⋮ y clic en el icono junto al reloj); el clic derecho sigue siendo el menú rápido.
 const options = createOptions({

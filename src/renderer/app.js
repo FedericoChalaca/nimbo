@@ -469,6 +469,7 @@ function hidePanel() {
   if (!barMode()) appsBox.classList.add("hidden"); // en la barra las pastillas siempre están a la vista
   appView.classList.add("hidden");
   openApp = null;
+  if (barMode()) renderApps(); // la pastilla que estaba abierta deja de verse marcada
 }
 const lines = (text, max) => String(text ?? "").replace(/\r/g, "").split("\n").slice(0, max);
 function codeView(step) {
@@ -805,7 +806,6 @@ function logActivity(kind, title, text = "") {
 }
 function appsList() {
   const out = [{ id: "chats", name: "Chats", color: "#d97757", count: liveSessions().length }];
-  if (activity.length) out.push({ id: "act", name: t("Actividad"), color: "#8b9cff", count: activity.length, badge: unseenActivity() ? String(unseenActivity()) : "✓" });
   if (trelloData?.boards?.length) out.push({ id: "trello", name: "Trello", color: "#579dff", count: trelloData.boards.length });
   if (dayPlan) out.push({ id: "plan", name: t("Plan"), color: "#2dd4bf", count: dayPlan.solos + dayPlan.teNecesitan });
   if (github !== null) out.push({ id: "github", name: "GitHub", color: "#a371f7", count: github.length });
@@ -816,28 +816,42 @@ function appsList() {
   if (agenda?.length) out.push({ id: "agenda", name: t("Agenda"), color: "#4285f4", count: agenda.length, badge: String(agenda.filter((e) => isToday(e.start)).length || "·") });
   if (logros.length) out.push({ id: "logros", name: playingGame() ? t("Logros · {0}", playingGame().name) : t("Logros"), color: "#f5b942", count: logros.reduce((n, g) => n + g.missing.length, 0) || 1, badge: playingGame() ? "🎮" : "🏆" });
   out.push({ id: "pend", name: t("Pendientes"), color: "#ffd23f", count: pendingList.length });
+  // Al final: aparece a los pocos segundos de arrancar y, puesta de segunda, corría a todas las demás bajo el mouse
+  if (activity.length) out.push({ id: "act", name: t("Actividad"), color: "#8b9cff", count: activity.length, badge: unseenActivity() ? String(unseenActivity()) : "✓" });
   return out.filter((a) => a.count > 0);
 }
+// Cada pastilla conserva SU botón y solo se le cambia lo que cambió (número, color, marca). Hasta la 0.9.64 se rehacían todas con cada
+// evento de un chat: con varios chats trabajando el botón cambiaba entre el «bajar» y el «soltar» del clic y el clic se perdía.
+const pillEls = new Map();
 function renderApps() {
   if (appsBox.classList.contains("hidden") && !barMode()) return;
   const list = appsList();
   appsBox.classList.toggle("hidden", !list.length);
-  // Sin cambios no se redibuja: llega con cada evento de un chat y reemplazar los botones
-  // se comería el clic que estuviera en curso.
-  const key = list.map((a) => a.id + a.count + a.color + (a.badge ?? "")).join() + openApp;
+  const key = list.map((a) => a.id + a.count + a.color + (a.badge ?? "") + a.name).join() + openApp;
   if (key === lastApps) return;
   lastApps = key;
   // En la barra también salen en el menú de inicio (main las pasa); y la fila cambia de ancho
   if (barMode()) { api.barPills(list.map((a) => ({ id: a.id, name: a.name, color: a.color, badge: a.badge ?? String(a.count) }))); requestAnimationFrame(relayout); }
-  appsBox.replaceChildren(...list.map((a) => {
-    const p = el("button", `pill${openApp === a.id ? " on" : ""}`);
-    p.type = "button";
-    p.style.setProperty("--c", a.color);
-    p.title = a.name;
-    p.append(miniCloud(a.color), el("span", "", a.name), el("b", "", a.badge ?? String(a.count)));
-    p.onclick = () => pickPill(a.id);
+  const want = list.map((a) => {
+    let p = pillEls.get(a.id);
+    if (!p) {
+      p = el("button", "pill");
+      p.type = "button";
+      p.append(miniCloud(a.color), el("span"), el("b"));
+      p.onclick = () => pickPill(a.id);
+      pillEls.set(a.id, p);
+    }
+    const [cloud, name, badge] = p.children, b = a.badge ?? String(a.count);
+    p.classList.toggle("on", openApp === a.id);
+    if (p.style.getPropertyValue("--c") !== a.color) { p.style.setProperty("--c", a.color); cloud.style.setProperty("--c", a.color); }
+    if (p.title !== a.name) p.title = a.name;
+    if (name.textContent !== a.name) name.textContent = a.name;
+    if (badge.textContent !== b) badge.textContent = b;
     return p;
-  }));
+  });
+  // La fila solo se toca si cambió quiénes están: las que ya estaban no se mueven del DOM
+  for (const p of [...appsBox.children]) if (!want.includes(p)) p.remove();
+  want.forEach((p, i) => { if (appsBox.children[i] !== p) appsBox.insertBefore(p, appsBox.children[i] ?? null); });
 }
 function pickPill(id) {
   if (openApp === "wa") waViewed();
@@ -1886,7 +1900,7 @@ api.onHover((on) => {
       // Como barra de tareas, pasar el mouse no despliega nada (lo pidió Federico): todo sale con un clic (openAll).
       if (!tasks.length && appsList().length && !barMode()) { appsBox.classList.remove("hidden"); renderApps(); }
     }
-  } else if (!allOpen && !musicMode) { // la isla de música no se cierra al sacar el mouse
+  } else if (!allOpen && !musicMode && !barMode()) { // la isla de música no se cierra al sacar el mouse; en la barra, tampoco lo abierto (se cierra con un clic afuera o Escape: main)
     hoverTimer = setTimeout(() => hidePanel(), 700);
   }
 });

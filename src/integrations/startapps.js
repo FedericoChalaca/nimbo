@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
-const { AUMID } = require("./windows");
+const { AUMID, ensureExe } = require("./windows");
 
 const NOISE = /uninstall|desinstal|readme|license|licencia|release notes|website|sitio web|documentation|documentaci|manual|help\b|ayuda/i;
 
@@ -54,11 +54,32 @@ function mergeApps(lnks, store) {
   return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" })).map((a) => ({ id: a.lnk ?? a.aumid, ...a }));
 }
 
+/**
+ * Los íconos como los muestra Windows (iconos.cs), todos de una vez: Map(ruta → data: URL de un PNG de 48 px). Para un acceso directo,
+ * el del programa al que apunta. Lo que Windows no reconoce no sale en el mapa. binDir: dónde queda el programa compilado.
+ */
+function shellIcons(files, binDir) {
+  return new Promise((resolve) => {
+    const out = new Map();
+    const list = [...new Set(files)].filter((f) => typeof f === "string" && f && !/[\r\n]/.test(f));
+    if (process.platform !== "win32" || !list.length) return resolve(out);
+    let exe;
+    try { exe = ensureExe(binDir, path.join(__dirname, "iconos.cs"), "iconos"); } catch { return resolve(out); }
+    const child = execFile(exe, [], { windowsHide: true, timeout: 30_000, maxBuffer: 64 << 20 }, (_err, stdout) => {
+      // Una línea por ruta, en el mismo orden (si se cortó a medias, sirven las que alcanzaron a salir)
+      String(stdout ?? "").split(/\r?\n/).forEach((b64, i) => { if (list[i] && /^[A-Za-z0-9+/]{100,}={0,2}$/.test(b64)) out.set(list[i], "data:image/png;base64," + b64); });
+      resolve(out);
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(list.join("\n") + "\n", "utf8");
+  });
+}
+
 async function listStartApps(dirs) {
   return mergeApps(dirs.flatMap((d) => walk(d)), await storeApps());
 }
 
-module.exports = { listStartApps, mergeApps, walk, storeApps };
+module.exports = { listStartApps, mergeApps, walk, storeApps, shellIcons };
 
 // Autoprueba: `node src/integrations/startapps.js` (con "ver" lista los programas de verdad de este PC)
 if (require.main === module) (async () => {
@@ -70,6 +91,15 @@ if (require.main === module) (async () => {
     const t0 = Date.now();
     const all = await listStartApps([path.join(process.env.ProgramData, "Microsoft", "Windows", "Start Menu", "Programs"), path.join(process.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs")]);
     console.log(all.length, "programas en", Date.now() - t0, "ms:", all.slice(0, 12).map((a) => a.name).join(", "));
+  }
+  if (process.platform === "win32") {
+    // El programa de los íconos compila y Windows da uno de verdad (un PNG) para el Bloc de notas; una ruta que no existe no sale
+    const bin = fs.mkdtempSync(path.join(require("os").tmpdir(), "nimbo-iconos-"));
+    const note = path.join(process.env.SystemRoot ?? "C:\\Windows", "notepad.exe");
+    const got = await shellIcons([note, "C:\\no\\existe.lnk"], bin);
+    assert.ok(/^data:image\/png;base64,iVBOR/.test(got.get(note) ?? ""), "sin ícono para notepad.exe");
+    assert.strictEqual(got.size, 1);
+    fs.rmSync(bin, { recursive: true, force: true });
   }
   console.log("startapps.js ok");
 })();

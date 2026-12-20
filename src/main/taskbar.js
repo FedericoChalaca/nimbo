@@ -16,11 +16,12 @@ const POP_W = 620, POP_H = 700;
  * @param display  () => la pantalla donde está Nimbo
  * @param active   () => ¿toca mostrar la barra? (modo barra de tareas + Nimbo abajo + no mini)
  * @param iconOf   (archivo) => data: URL del ícono
+ * @param warmIcons (archivos) => deja listos de una vez los íconos de los accesos directos (iconOf ya los tiene)
  * @param launch   ({ lnk } | { aumid }) => abre el programa
  * @param onLayout () => la barra apareció o se fue (Nimbo se reacomoda y reparte la lista de programas)
  * @param onAction (name, id) => desde el menú de inicio: "pill" (abrir esa pastilla), "chat" (escribirle a Nimbo), "options"
  */
-function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout = () => {}, onShow = () => {}, onAction = () => {}, log = () => {} }) {
+function createTaskbar({ url, helper, display, active, iconOf, warmIcons = async () => {}, launch, onLayout = () => {}, onShow = () => {}, onAction = () => {}, log = () => {} }) {
   let bar = null, pop = null, on = false;
   let pills = []; // las pastillas de Nimbo (app.js), para el menú de inicio
   let sysW = 170; // lo que ocupan la hora y los íconos del sistema a la derecha (lo mide la barra): Nimbo no entra ahí
@@ -80,7 +81,10 @@ function createTaskbar({ url, helper, display, active, iconOf, launch, onLayout 
   function loadApps() {
     if (loading || Date.now() - appsAt < 10 * 60_000) return;
     const dirs = [path.join(process.env.ProgramData ?? "C:/ProgramData", "Microsoft", "Windows", "Start Menu", "Programs"), path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs")];
-    const withIcons = async (list) => Promise.all(list.map(async (a) => ({ ...a, icon: await iconOf(a.lnk ?? a.file).catch(() => "") })));
+    const withIcons = async (list) => {
+      await warmIcons(list.map((a) => a.lnk ?? a.file)).catch(() => {}); // los accesos directos, todos de una vez
+      return Promise.all(list.map(async (a) => ({ ...a, icon: await iconOf(a.lnk ?? a.file).catch(() => "") })));
+    };
     const lnks = dirs.flatMap((d) => walk(d));
     loading = (async () => {
       if (!apps.length) { apps = await withIcons(mergeApps(lnks, [])); sendApps(); }

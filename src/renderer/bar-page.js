@@ -9,7 +9,14 @@
   const api = window.bar;
   const root = document.getElementById("root");
   document.body.className = VIEW;
-  if (/^[0-9a-f]{6}$/i.test(P.get("accent") ?? "")) document.documentElement.style.setProperty("--accent", "#" + P.get("accent"));
+  // El color de énfasis de Windows. Si es oscuro (un gris, un azul marino) no se vería sobre la barra negra ni sobre el menú oscuro:
+  // se aclara hasta que contraste (lo mismo que hace Windows con su barra).
+  const ACC = P.get("accent") ?? "";
+  if (/^[0-9a-f]{6}$/i.test(ACC)) {
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(ACC.slice(i, i + 2), 16));
+    const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, dark = VIEW === "bar" || matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.style.setProperty("--accent", dark && lum < 0.5 ? `color-mix(in srgb, #${ACC} ${Math.round((32 / (1 - lum)))}%, white)` : "#" + ACC);
+  }
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const icon = (a) => (a.icon ? Object.assign(el("img"), { src: a.icon, alt: "" }) : el("span", "noicon", (a.name || "?").slice(0, 1).toUpperCase()));
@@ -150,7 +157,7 @@
   menu.append(q, list, foot);
   root.append(menu);
   let apps = [], loaded = false, pills = [];
-  const norm = (s) => String(s).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  const norm = (s) => String(s).toLowerCase().normalize("NFD").replace(/n\u0303/g, "ñ").replace(/\p{M}/gu, ""); // sin tildes, pero la ñ es una letra aparte
 
   const openApp = (a) => api.launch(a.id);
   const openPin = (a) => { if (a.windows.length) api.taskDo("focus", (a.windows.find((w) => !w.min) ?? a.windows[0]).h); else api.taskLaunch(a.key); api.close(); };
@@ -162,8 +169,10 @@
     const term = norm(q.value.trim());
     first = null;
     if (term) {
-      const hit = (a) => norm(a.name).includes(term);
-      const starts = (a) => (norm(a.name).startsWith(term) ? 0 : 1);
+      // «espan» encuentra «Español» (teclados sin ñ), pero «ñ» solo lo que tiene ñ
+      const hay = (s) => (term.includes("ñ") ? norm(s) : norm(s).replace(/ñ/g, "n"));
+      const hit = (a) => hay(a.name).includes(term);
+      const starts = (a) => (hay(a.name).startsWith(term) ? 0 : 1);
       const found = [...tasks.filter((a) => a.pinned && hit(a)).map((a) => ({ a, go: () => openPin(a) })),
         ...apps.filter((a) => hit(a) && !tasks.some((p) => p.pinned && norm(p.name) === norm(a.name))).map((a) => ({ a, go: () => openApp(a) }))]
         .sort((x, y) => starts(x.a) - starts(y.a)).slice(0, 40);
@@ -204,8 +213,20 @@
   q.oninput = () => { render(); list.scrollTop = 0; };
   addEventListener("keydown", (e) => {
     if (e.key === "Escape") return api.close();
-    if (e.key === "Enter" && first) return first();
-    if (document.activeElement !== q && e.key.length === 1) q.focus(); // escribir en cualquier parte busca
+    // Flechas: bajar del buscador a la lista y moverse por ella (Enter abre el que tiene el foco; en el buscador, el primero)
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const items = [...list.querySelectorAll("button")], cur = items.indexOf(document.activeElement);
+      const next = cur < 0 ? (e.key === "ArrowDown" ? (q.value.trim() && items.length > 1 ? 1 : 0) : -1) : cur + (e.key === "ArrowDown" ? 1 : -1);
+      e.preventDefault();
+      list.querySelector(".sel")?.classList.remove("sel");
+      if (next < 0 || !items.length) { if (first) items[0]?.classList.add("sel"); return q.focus(); } // de vuelta al buscador: Enter abre otra vez el primero
+      const target = items[Math.min(next, items.length - 1)];
+      target.focus();
+      target.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter" && document.activeElement === q && first) return first();
+    if (document.activeElement !== q && e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) q.focus(); // escribir en cualquier parte busca
   });
   const reset = () => { q.value = ""; render(); list.scrollTop = 0; q.focus(); };
   api?.onTasks((l) => { tasks = Array.isArray(l) ? l : []; render(); });

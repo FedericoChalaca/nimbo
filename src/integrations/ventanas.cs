@@ -272,6 +272,7 @@ static class Ventanas {
   // --- Esconder la barra de Windows (una por pantalla) ---
   static volatile bool quitting = false;
   static volatile bool watching = false;
+  static volatile int pressGen = 0;
   static int parent = 0; // el proceso de Nimbo
   // (La barra misma no cuenta: al cerrarse una ventana Windows le pasa el foco y se quedaría a la vista.)
   static readonly HashSet<string> SHELL = new HashSet<string> { "NotifyIconOverflowWindow",
@@ -352,6 +353,18 @@ static class Ventanas {
             case "win": { long k = h.ToInt64(); if (k == 65 || k == 78) Key((byte)k, true); } break;
             // Vigila el botón izquierdo del mouse hasta que lo suelten (mientras arrastran a Nimbo): lo avisa una sola vez.
             case "watchlb": if (!watching) { watching = true; new Thread(() => { Thread.Sleep(150); while ((GetAsyncKeyState(0x01) & 0x8000) != 0 && !quitting) Thread.Sleep(15); watching = false; Say("{\"lb\":0}"); }) { IsBackground = true }.Start(); } break;
+            // Con una pastilla de Nimbo abierta en su barra: avisa UNA vez el próximo clic (cualquier botón) o Escape, para cerrarla al tocar
+            // afuera como los paneles de Windows. Primero espera a que suelten el clic que la abrió. "nopress" (u otro "watchpress") lo cancela.
+            case "watchpress": { int g = ++pressGen; new Thread(() => {
+                Func<bool> any = () => (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
+                while (any() && g == pressGen && !quitting) Thread.Sleep(15);
+                while (g == pressGen && !quitting) {
+                  if ((GetAsyncKeyState(0x1B) & 0x8000) != 0) { Say("{\"press\":\"esc\"}"); return; }
+                  if (any()) { Say("{\"press\":\"mouse\"}"); return; }
+                  Thread.Sleep(15);
+                }
+              }) { IsBackground = true }.Start(); } break;
+            case "nopress": pressGen++; break;
           }
         } catch { }
       }

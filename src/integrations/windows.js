@@ -37,6 +37,7 @@ function parseLine(line) {
   if (o && (o.autohide === 0 || o.autohide === 1)) return { autohide: o.autohide };
   if (o?.lb === 0) return { leftUp: true }; // soltaron el botón izquierdo del mouse (lo avisa el programa mientras se arrastra a Nimbo)
   if (o?.hello === 1) return { hello: true };
+  if (o?.press === "esc" || o?.press === "mouse") return { press: o.press }; // con una pastilla abierta en la barra: tocaron Escape o hicieron clic
   if (Number.isInteger(o?.barst) && o.barst >= 0 && o.barst <= 3) return { bar: { tray: !!(o.barst & 1), full: !!(o.barst & 2) } }; // la barra de Nimbo: ¿se ve la de Windows? ¿hay pantalla completa?
   return null;
 }
@@ -68,7 +69,7 @@ function groupApps(windows, order) {
  * @param onAutoHide (0|1) => estado de la barra de Windows
  * @param hide     esconder la barra de Windows mientras el programa corre (vuelve sola al apagarlo, aunque Nimbo se cierre de golpe)
  */
-function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => {}, onLeftUp = () => {}, onBar = () => {}, log = () => {}, hide = false, platform = process.platform }) {
+function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => {}, onLeftUp = () => {}, onBar = () => {}, onPress = () => {}, log = () => {}, hide = false, platform = process.platform }) {
   let bar = null; // la franja reservada para la barra de Nimbo (píxeles reales); se vuelve a pedir si el programa se relanza
   let child = null;
   let want = false;
@@ -100,6 +101,7 @@ function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => 
         if (ev?.windows) { fails = 0; everListed = true; last = ev.windows; onApps(groupApps(ev.windows, order)); }
         if (ev && "autohide" in ev) onAutoHide(ev.autohide);
         if (ev?.leftUp) onLeftUp();
+        if (ev?.press) onPress(ev.press);
         if (ev?.bar) onBar(ev.bar);
       }
     });
@@ -156,6 +158,9 @@ function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => 
     state() { send("state"); },
     /** Mientras se arrastra a Nimbo: el programa avisa cuando sueltan el botón izquierdo (por si la página no se entera). */
     watchLeft() { send("watchlb"); },
+    /** Con una pastilla abierta en la barra: avisa una vez el próximo clic o Escape (onPress). noPress() lo cancela. */
+    watchPress() { send("watchpress"); },
+    noPress() { send("nopress"); },
     stop() { this.set(false); },
   };
 }
@@ -169,6 +174,8 @@ if (require.main === module) (async () => {
   assert.deepStrictEqual(parseLine('{"barst":3}'), { bar: { tray: true, full: true } });
   assert.strictEqual(parseLine('{"barst":9}'), null);
   assert.strictEqual(parseLine("basura"), null);
+  assert.deepStrictEqual(parseLine('{"press":"esc"}'), { press: "esc" });
+  assert.strictEqual(parseLine('{"press":"otra"}'), null);
   assert.deepStrictEqual(parseLine('{"autohide":1}'), { autohide: 1 });
   const p = parseLine('{"windows":[{"h":"12","t":"Doc \\"uno\\"","p":"C:\\\\x\\\\code.exe","d":"Visual Studio Code","m":false,"f":true},{"h":"abc","t":"mala"}]}');
   assert.deepStrictEqual(p.windows, [{ h: "12", title: 'Doc "uno"', path: "C:\\x\\code.exe", desc: "Visual Studio Code", min: false, fg: true, aumid: "", attn: false }]); // un id raro se descarta
