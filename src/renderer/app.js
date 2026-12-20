@@ -469,6 +469,10 @@ function hidePanel() {
   if (!barMode()) appsBox.classList.add("hidden"); // en la barra las pastillas siempre están a la vista
   appView.classList.add("hidden");
   openApp = null;
+  // Sin pastilla abierta tampoco queda «enfocada» (lo mismo que hace renderAppView): si la marca se quedaba, el chat que abrías después no se veía
+  pillFocus = false;
+  root.classList.remove("appfocus");
+  appBack.remove();
   if (barMode()) renderApps(); // la pastilla que estaba abierta deja de verse marcada
 }
 const lines = (text, max) => String(text ?? "").replace(/\r/g, "").split("\n").slice(0, max);
@@ -804,8 +808,27 @@ function logActivity(kind, title, text = "") {
   if (openApp === "act") { activitySeen = Date.now(); renderAppView(); }
   renderApps();
 }
+// --- Widgets (widgets.js): reloj y calendario, clima, medidores del PC, temporizador de enfoque y una nota ---
+const widgets = createWidgets({ el, t, api, locale: LOCALE,
+  eventDays: () => new Set((agenda ?? []).map((e) => String(e.start).slice(0, 10))),
+  onBadge: () => renderApps(),
+  onPomo: (raw) => api.pomoPush(raw), // a los widgets del escritorio
+  onRing: ({ title }) => {
+    logActivity("remind", t("Temporizador"), title);
+    if (mini) return;
+    setState(state, "⏰ " + title, { labelFor: 10_000 });
+    emote("hello", 1400);
+    SOUNDS.needs();
+    speak(title);
+  } });
+api.pomoPush(localStorage.getItem("nimbo.pomo") ?? ""); // el temporizador como quedó, para los widgets del escritorio…
+api.onPomo((raw) => widgets.setPomo(raw)); // …y lo que se toque allá
+// El clima de la pastilla (solo si escribiste tu ciudad): al arrancar y cada media hora
+setTimeout(() => widgets.refresh(), 9000);
+setInterval(() => widgets.refresh(), 30 * 60_000);
 function appsList() {
   const out = [{ id: "chats", name: "Chats", color: "#d97757", count: liveSessions().length }];
+  out.push({ id: "widgets", name: "Widgets", color: "#7dd3fc", count: 1, badge: widgets.badge() }); // siempre de segunda: no corre a las demás
   if (trelloData?.boards?.length) out.push({ id: "trello", name: "Trello", color: "#579dff", count: trelloData.boards.length });
   if (dayPlan) out.push({ id: "plan", name: t("Plan"), color: "#2dd4bf", count: dayPlan.solos + dayPlan.teNecesitan });
   if (github !== null) out.push({ id: "github", name: "GitHub", color: "#a371f7", count: github.length });
@@ -885,6 +908,8 @@ function renderAppView() {
   // Sin pastilla enfocada el botón se saca del todo: si se queda (aunque no se vea), layout() lo cuenta como contenido y la isla no vuelve a encogerse (pasaba al salir de la música)
   if (!(pillFocus && openApp)) appBack.remove();
   const app = appsList().find((a) => a.id === openApp);
+  // Los widgets ya a la vista no se vuelven a montar (se perdería lo que estés escribiendo en la nota): se repintan en su sitio
+  if (app?.id === "widgets" && widgets.root.parentNode === appView && !appView.classList.contains("hidden")) { widgets.render(); return; }
   // "Chats" usa sus dos cajas de siempre (lista de chats + vista en vivo) en vez de #appview.
   const chats = app?.id === "chats";
   if (chats && sessionBox.classList.contains("hidden")) {
@@ -1256,6 +1281,15 @@ function renderAppView() {
       list.append(r);
     }
     rows.push(list, el("div", "afoot", t("Lo que pasó mientras no mirabas (solo mientras Nimbo está abierto).")));
+  } else if (app.id === "widgets") {
+    head.append(el("span", "sub", t("reloj, clima, tu PC, enfoque y una nota")));
+    if (navigator.platform === "Win32") { // sobre el fondo de pantalla: solo en Windows (desk.js)
+      const toDesk = el("button", "wg-todesk", t("En el escritorio"));
+      toDesk.title = t("Pon estos widgets sobre tu escritorio y organízalos a tu gusto");
+      toDesk.onclick = () => { api.deskOrganize(); hidePanel(); relayout(); };
+      head.append(toDesk);
+    }
+    rows.push(widgets.render());
   } else if (app.id === "pend") {
     head.append(el("span", "sub", t("tus recordatorios")));
     for (const p of pendingList.slice(0, 6)) {
@@ -1407,6 +1441,19 @@ api.onLol?.((s) => {
   } else if (!mini) setState(state, t("Preparando consejos para {0}…", vs), { labelFor: 8000 });
 });
 const isToday = (iso) => String(iso).slice(0, 10) === new Date().toLocaleDateString("sv");
+// Escribir en una tarjeta (la nota, la ciudad del clima, un mensaje): la ventana de la isla no recibe teclado hasta que hace falta, para no
+// quitarle el foco a lo que estés haciendo. Al tocar un cuadro de texto lo pide; al salir lo devuelve, salvo que el chat o los ajustes sigan abiertos.
+const TYPING = "input:not([type=range]):not([type=file]):not([type=checkbox]), textarea";
+document.addEventListener("pointerdown", (e) => {
+  const boxEl = e.target.closest?.(TYPING);
+  if (!boxEl || boxEl === msg || !e.target.closest("#appview")) return;
+  api.chatOpen(true);
+  setTimeout(() => boxEl.focus(), 60);
+});
+document.addEventListener("focusout", (e) => {
+  if (!e.target.matches?.(TYPING) || e.target === msg || !e.target.closest("#appview")) return;
+  setTimeout(() => { if (!document.activeElement?.matches?.(TYPING) && chat.classList.contains("hidden") && setupBox.classList.contains("hidden")) api.chatOpen(false); }, 80);
+});
 const loadAgenda = () => api.agenda?.().then((a) => { agenda = Array.isArray(a) ? a : null; renderApps(); if (openApp === "agenda") renderAppView(); }).catch(() => {});
 setTimeout(loadAgenda, 6000);
 setInterval(loadAgenda, 10 * 60_000);
@@ -2683,10 +2730,11 @@ function renderSlash() {
     return r;
   }));
 }
-function pickSlash(c) {
+// run: false = solo completa el texto (con el teclado: «/» + Enter corría /nuevo y borraba la conversación sin querer; ahora otro Enter lo envía)
+function pickSlash(c, run = true) {
   msg.value = c.cmd + (c.arg ? " " : "");
   slashBox.classList.add("hidden");
-  if (!c.arg) chat.requestSubmit();
+  if (run && !c.arg) chat.requestSubmit();
   msg.focus();
 }
 msg.addEventListener("input", () => { slashPick = 0; renderSlash(); });
@@ -2694,7 +2742,7 @@ msg.addEventListener("keydown", (e) => {
   const list = slashMatches();
   if (!list.length || slashBox.classList.contains("hidden")) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slashPick = (slashPick + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length; renderSlash(); }
-  else if (e.key === "Tab" || (e.key === "Enter" && msg.value !== list[slashPick].cmd)) { e.preventDefault(); pickSlash(list[slashPick]); }
+  else if (e.key === "Tab" || (e.key === "Enter" && msg.value !== list[slashPick].cmd)) { e.preventDefault(); pickSlash(list[slashPick], false); }
 });
 async function runSlash(text) {
   const [word, ...rest] = text.trim().split(/\s+/);

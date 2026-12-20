@@ -1,0 +1,103 @@
+/* Los widgets (widgets.js): la tarjeta de la pastilla «Widgets». Va dentro de #appview, que pone --c (el color de la pastilla). */
+.wg { container: wg / inline-size; color: #eceef2; font-size: 12px; }
+/* Se acomoda al ancho de la tarjeta (la isla se estira desde su esquina): 2 columnas; con más ancho la nota sube al lado del temporizador; bien ancha, 3 columnas */
+.wg-lay { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; }
+.wg-clock { grid-area: 1 / 1 / 3 / 6; }
+.wg-weather { grid-area: 1 / 6 / 2 / 11; }
+.wg-sys { grid-area: 2 / 6 / 3 / 11; }
+.wg-pomo { grid-area: 3 / 1 / 4 / 11; }
+.wg-notebox { grid-area: 4 / 1 / 5 / 11; }
+@container wg (max-width: 439px) { .wg-grid i { height: 17px; line-height: 17px; } .wg textarea { min-height: 32px; } }
+@container wg (min-width: 440px) { .wg-pomo { grid-area: 3 / 1 / 4 / 8; } .wg-notebox { grid-area: 3 / 8 / 4 / 11; } .wg-notebox textarea { height: 100%; } }
+@container wg (min-width: 640px) {
+  .wg-lay { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
+  .wg-clock { grid-area: 1 / 1 / 3 / 2; } .wg-weather { grid-area: 1 / 2 / 2 / 3; } .wg-sys { grid-area: 2 / 2 / 3 / 3; } .wg-pomo { grid-area: 1 / 3 / 2 / 4; } .wg-notebox { grid-area: 2 / 3 / 3 / 4; }
+}
+/* «Hay más abajo»: una sombra pegada al borde de la tarjeta que se va al llegar al final (sin nada que desplazar, no se ve) */
+.wg-more { position: sticky; bottom: 0; height: 26px; margin-top: -26px; pointer-events: none; opacity: 0; background: linear-gradient(rgba(17, 18, 22, 0), rgba(17, 18, 22, .95));
+  animation: wg-more linear both; animation-timeline: scroll(nearest block); animation-range: calc(100% - 22px) 100%; }
+@keyframes wg-more { from { opacity: 1; } to { opacity: 0; } }
+.wg-box { box-sizing: border-box; min-width: 0; padding: 9px 11px; border-radius: 13px; background: rgba(255, 255, 255, .045); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06); }
+.wg-box h3 { margin: 0 0 6px; font-size: 11px; font-weight: 600; color: #8f959e; letter-spacing: .02em; }
+.wg button { font-family: inherit; }
+.wg button:focus-visible, .wg input:focus-visible, .wg textarea:focus-visible { outline: 2px solid color-mix(in srgb, var(--c) 80%, #fff); outline-offset: 1px; }
+
+.ahead .wg-todesk { margin-left: auto; padding: 3px 10px; font-size: 11px; white-space: nowrap; }
+
+/* Reloj y calendario */
+.wg-time { display: flex; align-items: baseline; gap: 5px; line-height: 1; }
+.wg-time b { font: 600 30px "Segoe UI Variable Display", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; letter-spacing: -.01em; color: #fff; }
+.wg-time span { color: #8f959e; font-size: 11.5px; }
+.wg-date { margin: 4px 0 8px; color: color-mix(in srgb, var(--c) 60%, #fff); font-size: 11.5px; }
+.wg-date::first-letter, .wg-month::first-letter { text-transform: uppercase; }
+.wg-calhead { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; }
+.wg-month { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 2px 4px; margin-left: -4px; background: none; color: #c9cdd4; font-size: 11.5px; font-weight: 600; border-radius: 6px; }
+.wg-nav { width: 22px; height: 20px; padding: 0; background: none; color: #8f959e; font-size: 14px; line-height: 1; border-radius: 6px; }
+.wg-month:hover, .wg-nav:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+.wg-grid { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 1px; text-align: center; font-variant-numeric: tabular-nums; }
+.wg-grid b { padding-bottom: 2px; font-size: 10px; font-weight: 600; color: #6b717a; text-transform: uppercase; }
+.wg-grid i { position: relative; height: 19px; font-style: normal; font-size: 11px; line-height: 19px; color: #c2c6cd; border-radius: 999px; }
+.wg-grid i.today { background: var(--c); color: #06131d; font-weight: 700; }
+.wg-grid i.ev::after { content: ""; position: absolute; left: 50%; bottom: 1px; width: 3px; height: 3px; margin-left: -1.5px; border-radius: 50%; background: var(--c); }
+.wg-grid i.today.ev::after { background: #06131d; }
+
+/* Clima */
+.wg-whead { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+.wg-now { display: flex; align-items: center; gap: 6px; line-height: 1; flex: none; }
+.wg-now b { font: 600 24px "Segoe UI Variable Display", "Segoe UI", sans-serif; color: #fff; }
+.wg-ico { font-family: "Segoe UI Emoji", sans-serif; }
+.wg-now .wg-ico { font-size: 22px; }
+.wg-link { min-width: 0; padding: 2px 6px; margin-right: -4px; background: none; color: #a4a9b2; font-size: 11px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wg-link:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+.wg-note { margin: 5px 0 0; color: #8f959e; font-size: 11px; line-height: 1.35; }
+.wg-note.err { color: #ff9a9d; }
+.wg-days { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 6px; }
+.wg-days div { display: flex; flex-direction: column; align-items: center; gap: 0; padding: 3px 0; border-radius: 9px; background: rgba(255, 255, 255, .04); font-size: 10.5px; }
+.wg-days span:first-child { color: #8f959e; text-transform: capitalize; }
+.wg-days b { color: #eceef2; font-weight: 600; }
+.wg-days i { font-style: normal; color: #6b717a; }
+.wg-city { display: flex; gap: 5px; }
+.wg-city input, .wg textarea { box-sizing: border-box; min-width: 0; flex: 1; padding: 6px 9px; border: 1px solid rgba(255, 255, 255, .1); border-radius: 9px; background: rgba(0, 0, 0, .35);
+  color: #eceef2; font: inherit; outline: none; user-select: text; }
+.wg-city input:focus, .wg textarea:focus { border-color: color-mix(in srgb, var(--c) 70%, transparent); }
+.wg-city input::placeholder, .wg textarea::placeholder { color: #6b717a; }
+.wg-city button { flex: none; padding: 5px 10px; font-size: 11px; }
+
+/* Sistema */
+.wg-sys { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; }
+.wg-m { display: grid; grid-template-columns: 1fr auto; column-gap: 6px; row-gap: 2px; align-items: baseline; font-size: 11px; }
+.wg-m span { color: #8f959e; }
+.wg-m b { font-weight: 600; color: #eceef2; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wg-m i { grid-column: 1 / -1; height: 4px; border-radius: 999px; background: rgba(255, 255, 255, .08); overflow: hidden; }
+.wg-m u { display: block; height: 100%; border-radius: inherit; background: var(--c); transition: width .5s ease; }
+.wg-m.warn u { background: #ffb020; }
+.wg-m.bad u { background: #ff5d62; }
+.wg-m.bad b { color: #ff9a9d; }
+
+/* Temporizador de enfoque: cada fase con su color */
+.wg-pomo { --p: #ff7a6b; display: flex; flex-direction: column; justify-content: space-between; gap: 7px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--p) 28%, transparent); }
+.wg-pomo[data-phase="break"] { --p: #3ddc84; }
+.wg-pomo[data-phase="long"] { --p: #579dff; }
+.wg-ptop { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; }
+.wg-tabs { display: flex; gap: 2px; padding: 2px; border-radius: 999px; background: rgba(0, 0, 0, .35); }
+.wg-tabs button { padding: 3px 10px; background: none; color: #8f959e; font-size: 11px; }
+.wg-tabs button.on { background: color-mix(in srgb, var(--p) 24%, #1d1e22); color: #fff; }
+.wg-dots { display: flex; gap: 4px; padding-right: 2px; }
+.wg-dots i { width: 7px; height: 7px; border-radius: 50%; background: rgba(255, 255, 255, .14); }
+.wg-dots i.on { background: var(--p); }
+.wg-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wg-left { min-width: 76px; text-align: center; font: 600 25px "Segoe UI Variable Display", "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; line-height: 1; color: #fff; }
+.wg-pomo.run .wg-left { color: color-mix(in srgb, var(--p) 55%, #fff); }
+.wg-step { flex: none; width: 26px; height: 26px; padding: 0; font-size: 13px; line-height: 1; color: #c2c6cd; }
+.wg-step:disabled { opacity: .35; cursor: default; }
+.wg-play { margin-left: auto; padding: 6px 14px; background: var(--p); color: #10131a; font-weight: 600; font-size: 12px; }
+.wg-play:hover { filter: brightness(1.08); }
+
+/* Nota rápida */
+.wg-notebox { padding: 0; background: none; box-shadow: none; }
+.wg textarea { display: block; width: 100%; min-height: 46px; resize: none; line-height: 1.4; scrollbar-width: thin; scrollbar-color: #3a3d44 transparent; }
+
+/* Tema Jarvis: sus botones llevan borde naranja; los botones «de texto» de los widgets no */
+.theme-jarvis #content .wg :is(.wg-month, .wg-nav, .wg-link, .wg-tabs button:not(.on)) { background: none; box-shadow: none; }
+.theme-jarvis #content .wg .wg-play { background: var(--p); color: #10131a; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) { .wg-m u { transition: none; } }

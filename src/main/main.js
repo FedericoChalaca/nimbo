@@ -15,11 +15,13 @@ const { createOrchestrator, sessionTitle, sessionContext, claudeFound, listSessi
 const { createLol } = require("../integrations/lol");
 const { createLolWindow } = require("./lol-window");
 const { createTaskbar, BAR_H: TASKBAR_H } = require("./taskbar");
+const { createDesk } = require("./desk");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
 const { shellIcons } = require("../integrations/startapps");
-const { createVitals } = require("./vitals");
+const { createVitals, createMeter } = require("./vitals");
+const { findCity, fetchWeather } = require("../integrations/weather");
 const { createAttention } = require("./attention");
 const { createHealth, googleBootIssue } = require("./health");
 const hooks = require("./install-hooks");
@@ -124,6 +126,8 @@ function createWindow() {
     frame: false,
     resizable: false,
     movable: false,
+    minimizable: false, // con el chat abierto (ahí sí acepta foco) «Mostrar escritorio» la minimizaba, y sin botón en la barra no hay cómo traerla
+    maximizable: false,
     skipTaskbar: true,
     focusable: false,
     hasShadow: false,
@@ -269,6 +273,7 @@ function finishDrag(fromHelper) {
     : { edge, display: disp.id, pos: edge === "top" || edge === "bottom" ? frac(p.x, a.x, a.width, px(W + extraW())) : frac(p.y, a.y, a.height, px(SIDE_H + extraH())) };
   savePrefs();
   taskbar.sync();
+  desk.sync(); // por si Nimbo cambió de pantalla
   placeWindow();
   win.webContents.send("dock", edge);
   win.webContents.send("anchor", dockState().pos);
@@ -485,6 +490,7 @@ function setDock(d) {
   prefs.dock = { edge: d.edge, display: displayOf(d).id, pos: Number.isFinite(d.pos) ? d.pos : 0.5, x: d.x, y: d.y };
   savePrefs();
   taskbar.sync();
+  desk.sync();
   if (!win || win.isDestroyed() || mini) return;
   placeWindow();
   win.webContents.send("dock", d.edge);
@@ -977,6 +983,63 @@ const vitals = createVitals({ onChange: (v) => {
 } });
 app.whenReady().then(() => vitals.start());
 app.on("before-quit", () => vitals.stop());
+// --- Widgets (la pastilla «Widgets» de la isla): el clima de tu ciudad, los medidores del PC y una nota. Todo se lee solo cuando la
+// tarjeta lo pide. El clima no existe hasta que escribes una ciudad (prefs.weatherCity = { label, lat, lon }); la nota vive en nota.txt.
+const meter = createMeter();
+const noteFile = path.join(app.getPath("userData"), "nota.txt");
+let weatherCache = null; // { at, key, data }: Open-Meteo se consulta como mucho cada 20 min
+async function weatherNow() {
+  const c = prefs.weatherCity;
+  if (!Number.isFinite(c?.lat) || !Number.isFinite(c?.lon)) return null;
+  const key = `${c.lat},${c.lon}`;
+  if (weatherCache?.key === key && Date.now() - weatherCache.at < 20 * 60_000) return weatherCache.data;
+  const data = await fetchWeather(c).catch(() => null);
+  if (data) weatherCache = { at: Date.now(), key, data };
+  return data ?? (weatherCache?.key === key ? weatherCache.data : null); // sin internet: lo último que se supo
+}
+ipcMain.handle("widgets", async (e) => (fromIsland(e) ? { city: String(prefs.weatherCity?.label ?? ""), weather: await weatherNow(), sys: await meter() } : null));
+ipcMain.handle("widgets-sys", (e) => (fromIsland(e) ? meter() : null));
+// La ciudad del clima: "" la quita. → { city, weather } o { error: "notfound" | "offline" }
+ipcMain.handle("widgets-city", async (e, name) => {
+  if (!fromIsland(e)) return null;
+  const q = String(name ?? "").trim();
+  if (!q) { delete prefs.weatherCity; weatherCache = null; savePrefs(); desk.refresh(); return { city: "", weather: null }; }
+  const c = await findCity(q, { lang: lang() }).catch(() => undefined);
+  if (!c) return { error: c === null ? "notfound" : "offline" };
+  prefs.weatherCity = c;
+  savePrefs();
+  desk.refresh();
+  return { city: c.label, weather: await weatherNow() };
+});
+const readNote = () => { try { return fs.readFileSync(noteFile, "utf8").slice(0, 20_000); } catch { return ""; } };
+ipcMain.handle("note", (e) => (fromIsland(e) ? readNote() : ""));
+ipcMain.on("note-set", (e, text) => {
+  if (!fromIsland(e)) return;
+  text = String(text ?? "").slice(0, 20_000);
+  fs.promises.writeFile(noteFile, text, "utf8").catch(() => {});
+  desk.note(text);
+});
+// Los widgets del escritorio (desk.js): las mismas piezas de la tarjeta «Widgets», sobre el fondo de pantalla. Su página va en otro
+// host que la isla (así el tamaño que le des a Nimbo —su zoom— no los mueve); por eso el temporizador de enfoque, que vive en la
+// isla, pasa por aquí: `pomoRaw` es como lo tiene ella.
+let pomoRaw = null;
+ipcMain.on("pomo", (e, raw) => { if (!fromIsland(e)) return; pomoRaw = String(raw ?? "").slice(0, 400); desk.pomo(pomoRaw); });
+const desk = createDesk({
+  url: () => `nimbo://escritorio/src/renderer/desk.html?lang=${lang()}`,
+  binDir: path.join(app.getPath("userData"), "bin"),
+  display: () => displayOf(dockState()),
+  load: () => prefs.desk,
+  save: (d) => { prefs.desk = d; savePrefs(); },
+  data: {
+    widgets: async () => ({ city: String(prefs.weatherCity?.label ?? ""), weather: await weatherNow(), sys: await meter() }),
+    sys: () => meter(), note: readNote, media: () => media, mediaDo: (order) => player.send(order),
+    pomo: () => pomoRaw, pomoSet: (raw) => { pomoRaw = raw; if (win && !win.isDestroyed()) win.webContents.send("pomo", raw); },
+  },
+  openCard: () => { if (win && !win.isDestroyed()) win.webContents.send("open-pill", "widgets"); },
+  log: (line) => barraLog(line),
+});
+ipcMain.on("desk-organize", (e) => { if (fromIsland(e)) desk.organize(); });
+app.on("before-quit", () => desk.stop());
 // La agenda (pastilla): tus próximos eventos de Google Calendar.
 ipcMain.handle("agenda", async () => (google.connected() ? google.events(7).catch(() => null) : null));
 ipcMain.on("agenda-open", (_e, link) => { if (/^https:\/\/www\.google\.com\/calendar\//.test(String(link))) shell.openExternal(String(link)); });
@@ -1016,7 +1079,7 @@ ipcMain.handle("spotify-play", async (_e, uri) => {
 // Lo que suena y sus botones: controles multimedia de Windows (media.js), sin cuenta ni claves.
 let media = null;
 let mediaTime = null; // { pos, dur, at }: en qué segundo va (para la barra de avance)
-const player = watchMedia((m) => { media = m; if (win && !win.isDestroyed()) win.webContents.send("media", m); },
+const player = watchMedia((m) => { media = m; if (win && !win.isDestroyed()) win.webContents.send("media", m); desk.media(m); },
   (tm) => { mediaTime = tm; if (win && !win.isDestroyed()) win.webContents.send("media-time", tm); });
 app.on("before-quit", () => player.stop());
 ipcMain.handle("media", () => media);
@@ -1490,7 +1553,8 @@ const windows = createWindows({
     // Un programa anclado guarda su identificador de la Tienda la primera vez que se ve abierto (para poder abrirlo cerrado).
     for (const p of taskbarPins()) { const a = apps.find((x) => x.key === p.key); if (a?.aumid && !p.aumid) { p.aumid = a.aumid; savePrefs(); } }
     lastApps = apps;
-    if (pillFg !== null && fgOf(apps) !== pillFg) { pillFg = null; win?.webContents.send("close-pill"); }
+    // (con el foco en la propia isla —estás escribiendo en un widget— no hay «otra ventana»: no se cierra)
+    if (pillFg !== null && !win?.isFocused() && fgOf(apps) !== pillFg) { pillFg = null; win?.webContents.send("close-pill"); }
     attention.update(apps);
     sendTasks();
   },
@@ -1528,7 +1592,7 @@ const taskbar = createTaskbar({
 app.whenReady().then(() => {
   // (La primera vez se pone más abajo, después de serveAppFiles(): antes su página no se puede cargar.)
   // Cambió una pantalla o su área de trabajo (p. ej. la franja de la barra ya quedó reservada): todo vuelve a su sitio
-  screen.on("display-metrics-changed", () => { taskbar.sync(); if (win && !win.isDestroyed()) placeWindow(); });
+  screen.on("display-metrics-changed", () => { taskbar.sync(); desk.sync(); if (win && !win.isDestroyed()) placeWindow(); });
 });
 function setTaskbarMode(on) {
   prefs.taskbarMode = on;
@@ -1964,6 +2028,14 @@ function menuTemplate() {
       click: (item) => setTaskbarMode(item.checked),
     },
     {
+      id: "desk", label: t("Widgets en el escritorio"),
+      visible: process.platform === "win32",
+      submenu: [
+        { label: t("Mostrarlos"), type: "checkbox", checked: desk.on(), click: (item) => desk.toggle(item.checked) },
+        { label: t("Organizarlos…"), click: () => desk.organize() },
+      ],
+    },
+    {
       // También se puede arrastrar: cerca de un borde se pega ahí; lejos, queda flotando.
       id: "dock", label: t("Posición de Nimbo"),
       submenu: [["top", t("Arriba")], ["bottom", t("Abajo")], ["left", t("A la izquierda")], ["right", t("A la derecha")], ["float", t("Flotando")]].map(([edge, label]) => ({
@@ -2034,7 +2106,7 @@ function menuTemplate() {
 }
 // El menú rápido (clic derecho en Nimbo y en su ícono de la bandeja): lo de todos los días a la vista y el resto en «Más opciones».
 // (Hasta la 0.9.64 eran los 32 renglones seguidos: no cabía en la pantalla y había que bajar con una flecha.)
-const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "update-now"], ["mini", "taskbar", "dock", "theme", "mute"]];
+const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "update-now"], ["mini", "taskbar", "desk", "dock", "theme", "mute"]];
 function quickMenu() {
   const all = menuTemplate().filter((m) => m.type !== "separator" && m.visible !== false);
   const pick = (id) => all.find((m) => m.id === id);
@@ -2251,6 +2323,7 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   taskbar.sync(); // la barra de Nimbo, si toca
+  setTimeout(() => desk.start(), 2500); // los widgets del escritorio, si los dejaste puestos (después de que Nimbo ya esté a la vista)
   globalShortcut.register(MINI_SHORTCUT, () => setMini(!mini));
   globalShortcut.register(ASK_SHORTCUT, () => { if (mini) setMini(false); win.webContents.send("quick-ask"); });
   setTimeout(pollGithub, 8000);

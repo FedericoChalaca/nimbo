@@ -545,7 +545,11 @@
   .appfocus :is(#apps, #taskBox, #chat, #answerBox) { display: none !important; }
   /* La isla mide hasta 470: barra (70) + Volver (~38) + márgenes → la vista cabe en 340 y se baja con UNA sola barra (sin listas anidadas) */
   .appfocus .llist { max-height: none; overflow: visible; }
-  .appfocus #appview { max-height: calc(424px + var(--xh, 0px)); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3a3d44 transparent; } /* 466 − «← Volver» − separación */
+  .appfocus #appview { max-height: calc(424px + var(--xh, 0px)); overflow-y: auto; } /* 466 − «← Volver» − separación */
+  /* Su barra para desplazarse: una pastilla fina que se aclara al pasar el mouse */
+  .appfocus #appview::-webkit-scrollbar { width: 9px; }
+  .appfocus #appview::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background: rgba(160, 166, 176, .3); background-clip: content-box; }
+  .appfocus #appview:hover::-webkit-scrollbar-thumb { background-color: rgba(160, 166, 176, .6); }
   /* Por si algo más no cabe: el contenido se baja en vez de quedar cortado */
   /* 466 = ventana de 560 (H en main.js; flotando 580) − barra de 70 − margen. Antes 386: con programas + 7 pastillas + chat se cortaba la última fila de pastillas */
   #nimbo.open:not(.music) #content { max-height: var(--cmax, 466px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3a3d44 transparent; }

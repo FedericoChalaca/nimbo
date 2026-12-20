@@ -110,6 +110,14 @@ contextBridge.exposeInMainWorld("nimbo", {
   onInstinct: (fn) => ipcRenderer.on("instinct", (_e, p) => fn(p)),
   onInstinctNew: (fn) => ipcRenderer.on("instinct-new", (_e, f) => fn(f)),
   agenda: () => ipcRenderer.invoke("agenda"), // tus próximos eventos de Google Calendar, o null
+  widgets: () => ipcRenderer.invoke("widgets"), // { city, weather, sys }: lo que pinta la tarjeta de widgets
+  widgetsSys: () => ipcRenderer.invoke("widgets-sys"), // solo los medidores del PC (cada pocos segundos, con la tarjeta abierta)
+  widgetsCity: (name) => ipcRenderer.invoke("widgets-city", String(name ?? "")), // la ciudad del clima ("" la quita)
+  note: () => ipcRenderer.invoke("note"),
+  noteSet: (text) => ipcRenderer.send("note-set", String(text ?? "")),
+  deskOrganize: () => ipcRenderer.send("desk-organize"), // poner y organizar los widgets en el escritorio (Windows)
+  pomoPush: (raw) => ipcRenderer.send("pomo", String(raw ?? "")), // el temporizador de enfoque, para los widgets del escritorio
+  onPomo: (fn) => ipcRenderer.on("pomo", (_e, raw) => fn(raw)), // …y lo que se tocó allá
   agendaOpen: (link) => ipcRenderer.send("agenda-open", String(link)),
   onAgendaChanged: (fn) => ipcRenderer.on("agenda-changed", () => fn()),
   logros: () => ipcRenderer.invoke("logros"), // juegos de Platino con lo que te falta y sus guías
