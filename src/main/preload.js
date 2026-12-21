@@ -117,7 +117,9 @@ contextBridge.exposeInMainWorld("nimbo", {
   noteSet: (text) => ipcRenderer.send("note-set", String(text ?? "")),
   deskOrganize: () => ipcRenderer.send("desk-organize"), // poner y organizar los widgets en el escritorio (Windows)
   // Preparar el PC para jugar (Windows): lo abierto con su memoria, recordar qué marcaste y cerrar lo marcado
-  prepList: () => ipcRenderer.invoke("prep-list"), // { ram, rows: [{ key, name, icon, mem, kind, locked, on }], wsl } | null
+  // prepList → { ram, rows: [{ key, name, icon, mem, kind, locked, on }], wsl } | null · prepClose → eso mismo más { freed, failed, wslDone,
+  // results: [{ key, name, state: closed|open|hidden|denied|back }] }. `force` solo vale para lo que el cierre anterior dejó open/hidden.
+  prepList: () => ipcRenderer.invoke("prep-list"),
   prepPick: (key, on) => ipcRenderer.send("prep-pick", String(key), on === true),
   prepClose: (req) => ipcRenderer.invoke("prep-close", { keys: (req?.keys ?? []).map(String), wsl: req?.wsl === true, force: req?.force === true }),
   pomoPush: (raw) => ipcRenderer.send("pomo", String(raw ?? "")), // el temporizador de enfoque, para los widgets del escritorio

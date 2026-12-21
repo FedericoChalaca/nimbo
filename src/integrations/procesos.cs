@@ -2,14 +2,20 @@
 // que Nimbo le pida. Lo compila windows.js (ensureExe) con el csc.exe que trae Windows y lo lanza gameprep.js UNA vez por pedido:
 // hace lo suyo, escribe una línea JSON y termina. No se queda corriendo, no guarda nada y no lee el título de ninguna ventana.
 //   procesos.exe list  <pid de Nimbo> <carpeta de los ayudantes de Nimbo>
-//   procesos.exe close <pid de Nimbo> <carpeta de los ayudantes> <soft|force>     ← por la entrada, una clave por línea (UTF-8)
+//   procesos.exe close <pid de Nimbo> <carpeta de los ayudantes>     ← por la entrada (UTF-8), una línea por programa:
+//                                                                       <ask|end|kill> TAB <clave> [TAB <pid:nacimiento,pid:nacimiento…>]
 //
 // Un «programa» es un grupo de procesos: el que abriste y los que ese abrió sin ventana propia (las pestañas de un navegador, lo que
-// corre en una terminal). Su clave es la ruta del .exe, en minúsculas. Los que tienen ventana se cierran PIDIÉNDOSELO (WM_CLOSE, lo
-// mismo que la X): si alguno pregunta si guardas, se queda abierto esperándote. Solo se termina a la fuerza lo que ya no tiene
-// ventana (se escondió junto al reloj o nunca tuvo) o lo que pediste con «force».
-// Nunca se toca: Nimbo y sus ayudantes, lo de otra sesión, ni —para terminarlo— nada que viva en la carpeta de Windows (a las
-// ventanas del Explorador o de una consola sí se les pide cerrar).
+// corre en una terminal). Su clave es la ruta del .exe, en minúsculas. Lo que se hace con cada uno lo dice su verbo:
+//   ask   Se le PIDE cerrar (WM_CLOSE, lo mismo que la X) y se le espera. NUNCA se le termina: si pregunta si guardas queda «open»,
+//         y si cerró su ventana pero sigue vivo (se escondió junto al reloj, o sigue guardando) queda «hidden».
+//   end   Lo de segundo plano: si no tiene nada a la vista se termina de una; si resulta que sí tiene, se le trata como «ask».
+//   kill  Se termina sin pedir («Forzar cierre», «Cerrar del todo»). Con la lista de procesos que devolvió el cierre anterior,
+//         termina ESOS y no «lo que ahora tenga esa ruta».
+// Lo pedido se congela en la primera foto: esos procesos (número + cuándo nacieron) y lo que cuelga de ellos sin ventana propia. No
+// cae otro proceso del mismo .exe que corre aparte, ni se da por cerrado uno que al esconderse pasó a colgar de otro programa.
+// Nunca se toca: Nimbo, sus ayudantes y quien lo abrió, lo de otra sesión, ni —para terminarlo— nada que viva en la carpeta de
+// Windows ni el antitrampas de los juegos (a las carpetas del Explorador y a las consolas sí se les pide cerrar).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -24,6 +30,11 @@ static class Procesos {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT p);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO info);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
@@ -34,7 +45,7 @@ static class Procesos {
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int n);
   [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long create, out long exit, out long kernel, out long user);
-  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr h, uint code);
   [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
   [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int cls, IntPtr buf, int len, out int ret);
 
@@ -52,6 +63,18 @@ static class Procesos {
   }
 
   [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+  [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int size; public RECT monitor, work; public uint flags; }
+  [StructLayout(LayoutKind.Sequential)] struct WINDOWPLACEMENT { public int length, flags, showCmd, minX, minY, maxX, maxY; public RECT normal; }
+
+  // Los escritorios virtuales de Windows (interfaz documentada): para saber si una ventana «escondida» lo está por vivir en otro
+  [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b")]
+  interface IVirtualDesktopManager {
+    [PreserveSig] int IsWindowOnCurrentVirtualDesktop(IntPtr h, out int on);
+    [PreserveSig] int GetWindowDesktopId(IntPtr h, out Guid id);
+    [PreserveSig] int MoveWindowToDesktop(IntPtr h, ref Guid id);
+  }
+  [ComImport, Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a")] class VirtualDesktopManager { }
+  static IVirtualDesktopManager desks; static bool desksTried;
 
   const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
   const int WS_DISABLED = 0x8000000, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000;
@@ -63,13 +86,14 @@ static class Procesos {
     public bool own, sys, shell, console; // de Nimbo · vive en la carpeta de Windows · es el Explorador · consola o intérprete de Windows
     public List<IntPtr> wins = new List<IntPtr>();
     public int ui; // otras ventanas suyas a la vista (un cuadro de «¿guardar?», un aviso)
+    public bool full; // tiene una ventana a pantalla completa (seguramente es el juego)
     public P root;
   }
   class G {
     public string key, path; public bool sys;
     public List<P> members = new List<P>(), roots = new List<P>();
     public List<IntPtr> wins = new List<IntPtr>();
-    public long mem; public int ui;
+    public long mem; public int ui; public bool full;
   }
   class Snap { public Dictionary<uint, P> procs = new Dictionary<uint, P>(); public Dictionary<string, G> groups = new Dictionary<string, G>(); public long vm; }
 
@@ -93,18 +117,52 @@ static class Procesos {
     return p;
   }
 
-  // Las mismas reglas que ventanas.cs (las de Alt+Tab): visible, sin dueño, que no sea de herramientas, que Windows no la tenga
-  // escondida y con título. ponytail: una ventana en otro escritorio virtual cuenta como «sin ventana»; IVirtualDesktopManager si importa.
+  static string ClassOf(IntPtr h) { var c = new StringBuilder(64); GetClassName(h, c, 64); return c.ToString(); }
+
+  // ¿Windows la tiene escondida (cloaked)? Una ventana en OTRO escritorio virtual no cuenta como escondida: es una ventana de verdad,
+  // con lo que tenga sin guardar, solo que no está en este (hasta la 0.9.68 contaba como «sin ventana» y se podía terminar sin
+  // preguntar). Las ventanas «fantasma» de las apps de la Tienda dicen estar en ESTE escritorio (medido en Windows 11 26300): esas sí.
+  static bool Hidden(IntPtr h) {
+    int c; if (DwmGetWindowAttribute(h, 14, out c, 4) != 0 || c == 0) return false;
+    if (c != 2) return true; // 2 = la escondió Windows (otro escritorio, o fantasma); 1 y 4 = la escondió su propio programa
+    if (!desksTried) { desksTried = true; try { desks = (IVirtualDesktopManager)new VirtualDesktopManager(); } catch { desks = null; } }
+    if (desks != null) {
+      try { int on; Guid id; return !(desks.IsWindowOnCurrentVirtualDesktop(h, out on) == 0 && on == 0 && desks.GetWindowDesktopId(h, out id) == 0 && id != Guid.Empty); } catch { }
+    }
+    string cls = ClassOf(h); // sin el servicio de escritorios: solo las fantasma de la Tienda se dan por escondidas (ante la duda, es una ventana)
+    return cls == "ApplicationFrameWindow" || cls == "Windows.UI.Core.CoreWindow";
+  }
+
+  // Las mismas reglas que Alt+Tab: visible, sin dueño (o con dueño pero marcada como ventana de programa), que no sea de herramientas,
+  // que Windows no la tenga escondida y con título (solo se mira si tiene: no se lee).
   static bool IsAppWindow(IntPtr h) {
-    if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero) return false;
+    if (!IsWindowVisible(h)) return false;
     int ex = GetWindowLong(h, GWL_EXSTYLE);
+    if (GetWindow(h, GW_OWNER) != IntPtr.Zero && (ex & WS_EX_APPWINDOW) == 0) return false;
     if ((ex & WS_EX_TOOLWINDOW) != 0 && (ex & WS_EX_APPWINDOW) == 0) return false;
     if ((ex & WS_EX_NOACTIVATE) != 0 && (ex & WS_EX_APPWINDOW) == 0) return false;
-    int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+    if (Hidden(h)) return false;
     var t = new StringBuilder(8); if (GetWindowText(h, t, 8) == 0) return false;
-    var c = new StringBuilder(64); GetClassName(h, c, 64);
-    string cls = c.ToString();
+    string cls = ClassOf(h);
     return cls != "Progman" && cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd";
+  }
+
+  // ¿Ocupa un monitor entero sin estar maximizada? Así son los juegos (pantalla completa o «sin bordes»). Minimizada, se mira dónde
+  // quedaría al restaurarla. Solo sirve para que su programa venga SIN marcar: lo que está a pantalla completa suele ser el juego.
+  static bool Full(IntPtr h) {
+    RECT r;
+    var mi = new MONITORINFO(); mi.size = Marshal.SizeOf(typeof(MONITORINFO));
+    if (IsIconic(h)) {
+      var wp = new WINDOWPLACEMENT(); wp.length = Marshal.SizeOf(typeof(WINDOWPLACEMENT));
+      if (!GetWindowPlacement(h, ref wp) || (wp.flags & 2) != 0) return false; // 2 = al restaurarla queda maximizada
+      r = wp.normal;
+      // Esa posición viene medida desde el área de trabajo del monitor principal (sin la barra de tareas si está arriba o a la izquierda)
+      var zero = new RECT { right = 1, bottom = 1 };
+      if (GetMonitorInfo(MonitorFromRect(ref zero, 1), ref mi)) { r.left += mi.work.left; r.right += mi.work.left; r.top += mi.work.top; r.bottom += mi.work.top; }
+    } else if (IsZoomed(h) || !GetWindowRect(h, out r)) return false;
+    IntPtr mon = MonitorFromRect(ref r, 2); // el monitor donde está (o el más cercano)
+    if (mon == IntPtr.Zero || !GetMonitorInfo(mon, ref mi)) return false;
+    return r.left <= mi.monitor.left && r.top <= mi.monitor.top && r.right >= mi.monitor.right && r.bottom >= mi.monitor.bottom;
   }
 
   // Una ventana a la vista que no cuenta como «programa abierto» (no sale en Alt+Tab): un cuadro de «¿guardar?» cuyo dueño se
@@ -113,7 +171,7 @@ static class Procesos {
     if (!IsWindowVisible(h)) return false;
     int ex = GetWindowLong(h, GWL_EXSTYLE);
     if ((ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return false;
-    int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+    if (Hidden(h)) return false;
     RECT r; return GetWindowRect(h, out r) && r.right - r.left > 1 && r.bottom - r.top > 1;
   }
 
@@ -125,6 +183,26 @@ static class Procesos {
   static bool Under(Snap s, P p, uint ancestor) {
     for (int i = 0; p != null && i < 64; i++) { if (p.pid == ancestor) return true; p = Parent(s, p); }
     return false;
+  }
+  // ¿q es de r? r mismo, o algo que cuelga de él sin que haya en medio otro programa (con las reglas de RootOf: uno con ventana
+  // propia, o abierto por algo de Windows que no es una consola, ya es otro programa). No mira si r sigue siendo «raíz»: un programa
+  // que se esconde junto al reloj pasa a colgar de quien lo abrió, y sigue siendo el mismo que se pidió cerrar.
+  static bool Owns(Snap s, P r, P q) {
+    for (int i = 0; i < 64; i++) {
+      if (q == r) return true;
+      if (q.wins.Count > 0) return false;
+      P up = Parent(s, q);
+      if (up == null || up.own || up.shell || (up.sys && !up.console)) return false;
+      q = up;
+    }
+    return false;
+  }
+  static bool OwnsAny(Snap s, List<P> roots, P q) { foreach (var r in roots) if (Owns(s, r, q)) return true; return false; }
+  // Lo que estos procesos (y lo que cuelga de ellos) tienen a la vista que no es ventana de programa: un «¿guardar?», un aviso
+  static int UiOf(Snap s, List<P> roots) {
+    int n = 0;
+    foreach (var q in s.procs.Values) if (q.ui > 0 && !q.own && OwnsAny(s, roots, q)) n += q.ui;
+    return n;
   }
   // De quién es este proceso: sube por sus padres hasta uno con ventana propia o hasta que el padre sea el Explorador, Nimbo, algo
   // de Windows que no sea una consola, o ya no exista.
@@ -150,7 +228,8 @@ static class Procesos {
         var e = (SPI)Marshal.PtrToStructure(at, typeof(SPI));
         string name = e.Name != IntPtr.Zero && e.NameLen > 0 ? Marshal.PtrToStringUni(e.Name, e.NameLen / 2) : "";
         // La máquina virtual de WSL (y de Docker) no es de tu sesión y no se deja abrir: solo se mira cuánto ocupa
-        if (name.StartsWith("vmmem", StringComparison.OrdinalIgnoreCase)) s.vm += Math.Max(e.PrivateWs, (long)e.Ws.ToUInt64());
+        // («vmmemWSL» en Windows 11, «vmmem» antes; la Zona de pruebas de Windows usa otros nombres y wsl --shutdown no la apaga)
+        if (name.Equals("vmmemWSL", StringComparison.OrdinalIgnoreCase) || name.Equals("vmmem", StringComparison.OrdinalIgnoreCase)) s.vm += Math.Max(e.PrivateWs, (long)e.Ws.ToUInt64());
         uint pid = (uint)e.Pid.ToInt64();
         if (e.Session == (uint)session && pid != 0)
           s.procs[pid] = new P { pid = pid, ppid = (uint)e.ParentPid.ToInt64(), create = e.CreateTime, mem = e.PrivateWs, name = name };
@@ -171,15 +250,21 @@ static class Procesos {
     foreach (var p in s.procs.Values)
       p.own = p.pid == me || (binDir != "" && p.path.StartsWith(binDir, StringComparison.OrdinalIgnoreCase))
         || (nimboPath != "" && string.Equals(p.path, nimboPath, StringComparison.OrdinalIgnoreCase) && Under(s, p, nimbo));
+    // Quien abrió a Nimbo (una terminal, un lanzador) tampoco se ofrece: cerrarlo se llevaría a Nimbo a medio cierre. El Explorador no cuenta.
+    if (nimbo != 0 && s.procs.TryGetValue(nimbo, out n)) { int up = 0; for (P a = Parent(s, n); a != null && up < 16; a = Parent(s, a), up++) if (!a.shell) a.own = true; }
 
     EnumWindows((h, l) => {
       uint pid; GetWindowThreadProcessId(h, out pid);
       P p; if (!s.procs.TryGetValue(pid, out p)) return true;
+      // Del Explorador solo cuentan sus carpetas: lo demás suyo (una copia de archivos en marcha, un cuadro de propiedades) ni se cuenta ni se cierra
+      if (p.shell) { if (IsAppWindow(h) && ClassOf(h) == "CabinetWClass") p.wins.Add(h); return true; }
       if (!IsAppWindow(h)) { if (!p.own && Showing(h)) p.ui++; return true; }
       // Apps de la Tienda: la ventana es de ApplicationFrameHost; el programa de verdad es su ventana hija de otro proceso
       if (p.path.EndsWith("\\ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase)) {
         P real = null;
         EnumChildWindows(h, (c, l2) => { uint p2; GetWindowThreadProcessId(c, out p2); if (p2 != pid && s.procs.TryGetValue(p2, out real)) return false; return true; }, IntPtr.Zero);
+        // ponytail: una app de la Tienda minimizada cuyo contenido Windows ya despegó del marco queda como «sin ventana» (segundo
+        // plano, sin marcar). Emparejar marco y contenido pediría leer títulos; si molesta, se hace con la propiedad del paquete.
         if (real == null) return true;
         p = real;
       }
@@ -189,7 +274,7 @@ static class Procesos {
         if (q == null || q.own || q.sys) break;
         p = q;
       }
-      if (!p.own) p.wins.Add(h);
+      if (!p.own) { p.wins.Add(h); if (Full(h)) p.full = true; }
       return true;
     }, IntPtr.Zero);
 
@@ -204,6 +289,7 @@ static class Procesos {
       g.members.Add(p);
       g.mem += p.mem;
       g.ui += p.ui;
+      if (p.full) g.full = true;
       g.wins.AddRange(p.wins);
     }
     return s;
@@ -215,20 +301,42 @@ static class Procesos {
     CloseHandle(h);
     return true;
   }
-  /** Termina los procesos del grupo (los que abriste primero). Nunca los de Windows; y solo si siguen siendo los mismos que se vieron. → ¿alguno no se dejó? */
-  static bool End(G g) {
-    bool denied = false;
-    var order = new List<P>(g.roots);
-    foreach (var p in g.members) if (!g.roots.Contains(p)) order.Add(p);
-    foreach (var p in order) {
+
+  // Lo que se pidió cerrar, congelado en la primera foto: ESTOS procesos (número + cuándo nacieron) y no «lo que más tarde tenga esa
+  // ruta». Así no cae otro proceso del mismo .exe que corría aparte, ni se da por cerrado uno que al esconderse pasó a colgar de otro.
+  class T {
+    public string key, verb; public bool sys, asked, ended, denied;
+    public long endedOn; public int quietAt = -1, count = -1; // cuándo se le terminó · desde cuándo no tiene nada a la vista · cuántos procesos le quedaban
+    public List<KeyValuePair<uint, long>> roots = new List<KeyValuePair<uint, long>>();
+  }
+  /** Los procesos congelados de t que siguen vivos (los mismos: mismo número y misma hora de nacimiento). */
+  static List<P> Alive(Snap s, T t) {
+    var l = new List<P>();
+    foreach (var r in t.roots) { P p; if (s.procs.TryGetValue(r.Key, out p) && p.create == r.Value) l.Add(p); }
+    return l;
+  }
+  static bool SameExe(P a, P b) { return string.Equals(a.path, b.path, StringComparison.OrdinalIgnoreCase); }
+  /** Lo que se termina con estos procesos: ellos, lo que cuelga de ellos sin ventana propia, y los del mismo .exe que nacieron de ellos. */
+  static List<P> Tree(Snap s, List<P> roots) {
+    var all = new List<P>(roots);
+    foreach (var q in s.procs.Values) {
+      if (q.own || all.Contains(q)) continue;
+      if (OwnsAny(s, roots, q)) { all.Add(q); continue; }
+      foreach (var r in roots) if (SameExe(q, r) && Under(s, q, r.pid)) { all.Add(q); break; }
+    }
+    return all;
+  }
+  /** Termina los procesos de t (primero los que abriste). Nunca lo de Windows ni lo de Nimbo; y solo si siguen siendo los mismos que se vieron. */
+  static void End(Snap s, T t) {
+    t.ended = true; t.endedOn = DateTime.UtcNow.ToFileTimeUtc();
+    foreach (var p in Tree(s, Alive(s, t))) {
       if (p.sys || p.own) continue;
       IntPtr h = OpenProcess(TERMINATE | QUERY, false, p.pid);
-      if (h == IntPtr.Zero) { if (Marshal.GetLastWin32Error() == 5) denied = true; continue; } // 5 = acceso denegado (corre como administrador); otra cosa = ya no está
+      if (h == IntPtr.Zero) { if (Marshal.GetLastWin32Error() == 5) t.denied = true; continue; } // 5 = acceso denegado (corre como administrador); otra cosa = ya no está
       long c, x, k, u;
-      if (GetProcessTimes(h, out c, out x, out k, out u) && c == p.create) TerminateProcess(h, 1);
+      if (GetProcessTimes(h, out c, out x, out k, out u) && c == p.create && !TerminateProcess(h, 1) && Marshal.GetLastWin32Error() == 5) t.denied = true;
       CloseHandle(h);
     }
-    return denied;
   }
 
   static string Esc(string s) {
@@ -256,64 +364,113 @@ static class Procesos {
       if (!first) sb.Append(',');
       first = false;
       sb.Append("{\"k\":\"").Append(Esc(g.key)).Append("\",\"p\":\"").Append(Esc(g.path)).Append("\",\"d\":\"").Append(Esc(Desc(g.path)))
-        .Append("\",\"m\":").Append(g.mem).Append(",\"w\":").Append(g.wins.Count).Append(",\"n\":").Append(g.members.Count)
+        .Append("\",\"m\":").Append(g.mem).Append(",\"w\":").Append(g.wins.Count).Append(",\"u\":").Append(g.ui).Append(",\"f\":").Append(g.full ? "true" : "false").Append(",\"n\":").Append(g.members.Count)
         .Append(",\"s\":").Append(g.sys ? "true" : "false").Append(",\"l\":").Append(locked ? "true" : "false").Append('}');
     }
     return sb.Append("]}").ToString();
   }
 
-  // Cuánto se espera: a que una ventana a la que se le pidió cerrar se cierre (WAIT), y a que un programa que ya cerró su ventana
-  // termine por su cuenta antes de darlo por «escondido junto al reloj» (GRACE: un navegador tarda un par de segundos en guardar).
-  const int WAIT = 10000, GRACE = 4000, STEP = 250;
+  // Cuánto se espera: a que una ventana a la que se le pidió cerrar se cierre (WAIT); a que un programa que ya cerró su ventana
+  // termine de salir por su cuenta antes de decir que «se escondió» (GRACE: un navegador tarda un par de segundos en guardar, y
+  // mientras le sigan quedando cada vez menos procesos se le sigue esperando); y a que uno al que se le terminó desaparezca (KILL).
+  const int WAIT = 10000, GRACE = 4000, KILL = 2000, STEP = 250;
   static bool Disabled(IntPtr h) { return (GetWindowLong(h, GWL_STYLE) & WS_DISABLED) != 0; }
-  static bool AllDisabled(G g) { foreach (var h in g.wins) if (!Disabled(h)) return false; return true; }
 
-  static string Close(HashSet<string> keys, bool force) {
-    var s = Take();
-    var denied = new HashSet<string>(); var ended = new Dictionary<string, int>(); var noWin = new Dictionary<string, int>();
-    foreach (var key in keys) {
-      G g; if (!s.groups.TryGetValue(key, out g)) continue;
-      foreach (var h in g.wins) {
-        if (Disabled(h)) continue; // tiene un cuadro abierto encima (¿guardar?): eso es contigo
-        if (!PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero) && Marshal.GetLastWin32Error() == 5) denied.Add(key);
+  /** Congela lo pedido en una línea «verbo TAB clave [TAB pid:nacimiento,…]» y hace lo primero: pedir cerrar o terminar. → null si ya no está */
+  static T Start(Snap s, string verb, string key, string ids) {
+    var roots = new List<P>();
+    if (ids != "") {
+      // Los mismos procesos que dejó el cierre anterior: tienen que seguir siendo ellos y ser de ese programa
+      foreach (var part in ids.Split(',')) {
+        var a = part.Split(':'); uint pid; long create; P p;
+        if (a.Length == 2 && uint.TryParse(a[0], out pid) && long.TryParse(a[1], out create) && s.procs.TryGetValue(pid, out p)
+          && p.create == create && !p.own && p.path.ToLowerInvariant() == key && !roots.Contains(p)) roots.Add(p);
       }
-      if (!g.sys && (force || g.wins.Count == 0)) { if (End(g)) denied.Add(key); ended[key] = 1; }
+    } else {
+      G g; if (!s.groups.TryGetValue(key, out g)) return null;
+      // Si el programa tiene algo a la vista, lo pedido son SUS procesos con algo a la vista: otro del mismo .exe que corre aparte
+      // y sin ventana (un script en segundo plano) no es lo que estás viendo
+      foreach (var r in g.roots) if (r.wins.Count > 0 || UiOf(s, new List<P> { r }) > 0) roots.Add(r);
+      if (roots.Count == 0) roots.AddRange(g.roots);
     }
-    for (int t = STEP; ; t += STEP) {
+    if (roots.Count == 0) return null;
+    var t = new T { key = key, verb = verb, sys = roots[0].sys };
+    foreach (var r in roots) t.roots.Add(new KeyValuePair<uint, long>(r.pid, r.create));
+    int wins = 0; foreach (var r in roots) wins += r.wins.Count;
+    bool shown = wins > 0 || UiOf(s, roots) > 0;
+    if (!t.sys && (verb == "kill" || (verb == "end" && !shown))) End(s, t);
+    else foreach (var r in roots) foreach (var h in r.wins) {
+      if (Disabled(h)) continue; // tiene un cuadro abierto encima (¿guardar?): eso es contigo
+      if (PostMessage(h, WM_CLOSE, IntPtr.Zero, IntPtr.Zero)) t.asked = true;
+      else if (Marshal.GetLastWin32Error() == 5) t.denied = true;
+    }
+    return t;
+  }
+
+  static string Close(List<string[]> lines) {
+    var s = Take();
+    var targets = new List<T>(); var seen = new HashSet<string>(); var order = new List<string>();
+    foreach (var l in lines) {
+      if (!seen.Add(l[1])) continue;
+      order.Add(l[1]);
+      var t = Start(s, l[0], l[1], l[2]);
+      if (t != null) targets.Add(t);
+    }
+    var clock = Stopwatch.StartNew();
+    for (;;) {
       Thread.Sleep(STEP);
+      int now = (int)clock.ElapsedMilliseconds;
       s = Take();
       bool closing = false, settling = false;
-      foreach (var key in keys) {
-        G g; if (!s.groups.TryGetValue(key, out g)) continue; // ya no está
-        if (g.wins.Count > 0 || g.ui > 0) {
-          noWin.Remove(key);
-          // Sigue con algo a la vista: se le espera, salvo que no se deje o que ya esté preguntando algo (su ventana queda bloqueada
-          // tras el cuadro). Nunca se termina aquí: lo que está a la vista puede ser un «¿guardar?».
-          if (!denied.Contains(key) && !(g.wins.Count > 0 && AllDisabled(g))) closing = true;
+      foreach (var t in targets) {
+        var alive = Alive(s, t);
+        if (alive.Count == 0) continue; // ya no está
+        if (t.ended) { if (!t.denied && now < KILL) settling = true; continue; } // se le terminó: un momento para que desaparezca
+        int wins = 0; bool asking = true;
+        foreach (var p in alive) foreach (var h in p.wins) { wins++; if (!Disabled(h)) asking = false; }
+        if (wins > 0 || UiOf(s, alive) > 0) {
+          t.quietAt = -1; t.count = -1;
+          // Se le espera solo si le queda una ventana a la que se le pidió cerrar: si todas están bloqueadas tras un cuadro, o lo único
+          // que muestra es un cuadro, ya está preguntando algo y eso es contigo. Nunca se termina aquí.
+          if (!t.denied && wins > 0 && !asking) closing = true;
           continue;
         }
-        if (g.sys) continue; // el Explorador sin carpetas abiertas: así se queda
-        if (!noWin.ContainsKey(key)) noWin[key] = t;
-        int tries; ended.TryGetValue(key, out tries);
-        if (tries >= 3) continue; // vuelve a abrirse solo: no se le insiste
-        if (tries > 0 || t - noWin[key] >= GRACE) { if (End(g)) denied.Add(key); ended[key] = tries + 1; }
-        settling = true;
+        if (t.sys || !t.asked) continue; // el Explorador sin carpetas abiertas así se queda; y a lo que no se le pidió nada no hay qué esperarle
+        int count = Tree(s, alive).Count;
+        if (t.quietAt < 0 || (t.count >= 0 && count < t.count)) t.quietAt = now; // acaba de cerrar su ventana, o sigue saliendo
+        t.count = count;
+        if (now - t.quietAt < GRACE) settling = true; // un momento para que termine de salir solo. Tampoco se termina.
       }
-      if (!settling && (!closing || t >= WAIT)) break;
-      if (t >= WAIT + GRACE + 2000) break;
+      if (!settling && (!closing || now >= WAIT)) break;
+      if (now >= WAIT + GRACE + 2000) break;
     }
     Thread.Sleep(400);
     s = Take();
+    var state = new Dictionary<string, string>();
+    foreach (var t in targets) {
+      var alive = Alive(s, t);
+      string st, ids = "";
+      if (alive.Count == 0) {
+        st = "closed";
+        // «volvió»: se le terminó y ya hay otro proceso de ese programa, nacido después (se reabre solo)
+        G g; if (t.ended && s.groups.TryGetValue(t.key, out g)) foreach (var r in g.roots) if (r.create > t.endedOn) { st = "back"; break; }
+      } else if (t.denied) st = "denied";
+      else {
+        int wins = 0; foreach (var p in alive) wins += p.wins.Count;
+        // open = sigue con algo a la vista (o se le terminó y no se va) · hidden = cerró su ventana pero sigue vivo: se escondió junto
+        // al reloj o aún está guardando (no se le terminó) · lo de Windows sin ventanas se da por cerrado
+        st = t.ended || wins > 0 || UiOf(s, alive) > 0 ? "open" : t.sys ? "closed" : "hidden";
+      }
+      if (st == "open" || st == "hidden") foreach (var p in alive) ids += (ids == "" ? "" : ",") + p.pid + ":" + p.create;
+      state[t.key] = "\"st\":\"" + st + "\"" + (ids == "" ? "" : ",\"ids\":\"" + ids + "\"");
+    }
     var sb = new StringBuilder("{\"closed\":[");
     bool first = true;
-    foreach (var key in keys) {
-      G g; s.groups.TryGetValue(key, out g);
-      // closed = ya no está (o era de Windows y se quedó sin ventanas) · open = sigue con algo a la vista · denied = no se deja
-      // (administrador) · back = se terminó y volvió a abrirse sola
-      string st = g == null || (g.sys && g.wins.Count == 0) ? "closed" : denied.Contains(key) ? "denied" : g.wins.Count > 0 || g.ui > 0 ? "open" : "back";
+    foreach (var key in order) {
+      string st; if (!state.TryGetValue(key, out st)) st = "\"st\":\"closed\""; // no estaba al empezar
       if (!first) sb.Append(',');
       first = false;
-      sb.Append("{\"k\":\"").Append(Esc(key)).Append("\",\"st\":\"").Append(st).Append("\"}");
+      sb.Append("{\"k\":\"").Append(Esc(key)).Append("\",").Append(st).Append('}');
     }
     return sb.Append("]}").ToString();
   }
@@ -326,12 +483,17 @@ static class Procesos {
       uint.TryParse(args[1], out nimbo);
       binDir = args[2].TrimEnd('\\') + "\\";
       if (args[0] == "list") output.Write(List() + "\n");
-      else if (args[0] == "close" && args.Length >= 4) {
-        var keys = new HashSet<string>();
+      else if (args[0] == "close") {
+        var lines = new List<string[]>();
         var input = new System.IO.StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         string line;
-        while ((line = input.ReadLine()) != null) { line = line.Trim().ToLowerInvariant(); if (line != "") keys.Add(line); }
-        output.Write(Close(keys, args[3] == "force") + "\n");
+        while ((line = input.ReadLine()) != null) {
+          var f = line.Split('\t');
+          if (f.Length < 2 || (f[0] != "ask" && f[0] != "end" && f[0] != "kill")) continue; // lo que no se entiende no se toca
+          string key = f[1].Trim().ToLowerInvariant();
+          if (key != "") lines.Add(new[] { f[0], key, f.Length > 2 ? f[2].Trim() : "" });
+        }
+        output.Write(Close(lines) + "\n");
       } else return 2;
       output.Flush();
       return 0;

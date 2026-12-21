@@ -1,8 +1,10 @@
 // La tarjeta «Preparar para jugar» (pastilla «Jugar»): lo que tienes abierto con la memoria que usa, y el botón que lo cierra antes de
 // abrir el juego. Solo declara `createGamePrep`; app.js lo conecta con la pastilla, y main (integrations/gameprep.js) lee y cierra.
-// Nada se cierra sin que toques el botón: la lista con sus casillas ES la confirmación.
+// Nada se cierra sin que toques el botón: la lista con sus casillas ES la confirmación. Y a lo que tiene ventana solo se le pide:
+// si pregunta algo o se esconde junto al reloj, la tarjeta lo dice y terminarlo queda para otro botón.
 
 // --- Lo que se puede probar sin navegador (`node src/renderer/gameprep.js`) ---
+const SURE_MS = 700; // «Forzar cierre» pide dos toques, y un doble clic no cuenta como dos: el segundo solo vale pasado este rato
 /** "2,1 GB" · "350 MB" (menos de 1 GB va en MB, sin decimales) */
 function memText(bytes, locale) {
   const gb = bytes / 2 ** 30;
@@ -17,7 +19,7 @@ function chosen(rows, on, wsl) {
 function mergeOutcome(prev, next) {
   if (!prev) return next;
   const fresh = new Map(next.results.map((r) => [r.key, r]));
-  return { freed: prev.freed + next.freed, wslDone: next.wslDone ?? prev.wslDone,
+  return { freed: prev.freed + next.freed, wslDone: next.wslDone ?? prev.wslDone, failed: next.failed === true,
     results: [...prev.results.map((r) => fresh.get(r.key) ?? r), ...next.results.filter((r) => !prev.results.some((p) => p.key === r.key))] };
 }
 
@@ -49,7 +51,7 @@ function createGamePrep({ el, t, api, locale, working = () => 0, onChange = () =
     const prev = force ? outcome : null;
     view = "closing"; draw(); onChange();
     const r = await Promise.resolve().then(() => api.prepClose({ keys, wsl, force })).catch(() => null);
-    if (r?.rows) { outcome = mergeOutcome(prev, { freed: r.freed ?? 0, results: r.results ?? [], wslDone: r.wslDone ?? null }); take(r); view = "done"; }
+    if (r?.rows) { outcome = mergeOutcome(prev, { freed: r.freed ?? 0, results: r.results ?? [], wslDone: r.wslDone ?? null, failed: r.failed === true }); take(r); view = "done"; }
     else view = "error";
     seen = root.getClientRects().length > 0; // ¿tenías la tarjeta a la vista cuando terminó?
     draw(); onChange();
@@ -102,23 +104,40 @@ function createGamePrep({ el, t, api, locale, working = () => 0, onChange = () =
   }
 
   function drawDone() {
-    const out = [el("p", "gp-done", outcome.freed >= 50 * 2 ** 20 ? t("Listo: {0} más libres. Ya puedes abrir el juego.", memText(outcome.freed, locale)) : t("Listo. Ya puedes abrir el juego."))];
-    for (const r of outcome.results) {
-      if (r.state === "closed") continue;
+    const left = outcome.results.filter((r) => r.state !== "closed");
+    // «Ya puedes abrir el juego» solo si de verdad no quedó nada pendiente
+    const head = outcome.failed ? t("No pude terminar de cerrar. Mira qué quedó abierto.")
+      : left.length ? t("Cerré lo que se dejó. Esto quedó pendiente:")
+      : outcome.freed >= 50 * 2 ** 20 ? t("Listo: {0} más libres. Ya puedes abrir el juego.", memText(outcome.freed, locale)) : t("Listo. Ya puedes abrir el juego.");
+    const out = [el("p", outcome.failed ? "gp-res" : "gp-done", head)];
+    for (const r of left) {
+      if (r.state === "hidden") continue; // van juntos, abajo
       const line = el("p", "gp-res");
       if (r.state === "open") {
         line.append(el("span", "", t("{0}: sigue abierto. Mira si te está preguntando algo.", r.name)));
-        // «Forzar» pide un segundo toque: lo que no se guardó se pierde
+        // «Forzar» pide un segundo toque (y no vale el de un doble clic): lo que no se guardó se pierde
+        let armed = 0;
         const force = btn("gp-force", t("Forzar cierre"), () => {
-          if (force.dataset.sure) return close([r.key], false, true);
-          force.dataset.sure = "1"; force.textContent = t("¿Seguro? Se pierde lo que no guardaste");
-          setTimeout(() => { if (force.isConnected) { delete force.dataset.sure; force.textContent = t("Forzar cierre"); } }, 4000);
+          if (force.dataset.sure) { if (Date.now() - armed >= SURE_MS) close([r.key], false, true); return; }
+          armed = Date.now(); force.dataset.sure = "1"; force.textContent = t("¿Seguro? Se pierde lo que no guardaste");
+          setTimeout(() => { if (force.isConnected) { delete force.dataset.sure; force.textContent = t("Forzar cierre"); } }, 4000 + SURE_MS);
         });
         line.append(force);
       } else line.append(el("span", "", r.state === "denied" ? t("{0}: no se deja cerrar (corre como administrador).", r.name) : t("{0}: se cerró y volvió a abrirse solo.", r.name)));
       out.push(line);
     }
+    // Los que cerraron su ventana pero siguen encendidos (junto al reloj): ya tuvieron cómo preguntar si guardabas, así que
+    // terminarlos es un solo toque, para todos a la vez. Pero lo decides tú: puede que alguno siga guardando.
+    const hidden = left.filter((r) => r.state === "hidden");
+    if (hidden.length) {
+      const line = el("p", "gp-res"), names = hidden.map((r) => r.name).join(", ");
+      line.append(el("span", "", hidden.length === 1 ? t("{0}: cerró su ventana pero sigue encendido (se escondió junto al reloj).", names)
+        : t("{0}: cerraron su ventana pero siguen encendidos (se escondieron junto al reloj).", names)));
+      line.append(btn("gp-force", hidden.length === 1 ? t("Cerrarlo del todo") : t("Cerrarlos del todo"), () => close(hidden.map((r) => r.key), false, true)));
+      out.push(line);
+    }
     if (outcome.wslDone === "error") out.push(el("p", "gp-res", t("No pude apagar Linux (WSL).")));
+    if (left.length && !outcome.failed && outcome.freed >= 50 * 2 ** 20) out.push(el("p", "gp-note", t("Por ahora hay {0} más libres.", memText(outcome.freed, locale))));
     out.push(el("p", "gp-ram", ramLine(data.ram)));
     const foot = el("div", "gp-foot");
     foot.append(btn("gp-go quiet", t("Ver qué quedó abierto"), () => { outcome = null; view = "list"; draw(); }));
@@ -164,7 +183,9 @@ if (typeof module !== "undefined") {
     const first = { freed: 10, wslDone: "ok", results: [{ key: "a", name: "A", state: "closed" }, { key: "b", name: "B", state: "open" }] };
     assert.strictEqual(mergeOutcome(null, first), first);
     assert.deepStrictEqual(mergeOutcome(first, { freed: 5, wslDone: null, results: [{ key: "b", name: "B", state: "closed" }] }),
-      { freed: 15, wslDone: "ok", results: [{ key: "a", name: "A", state: "closed" }, { key: "b", name: "B", state: "closed" }] });
+      { freed: 15, wslDone: "ok", failed: false, results: [{ key: "a", name: "A", state: "closed" }, { key: "b", name: "B", state: "closed" }] });
+    // Si «forzar» falla a medias, se dice, y lo que ya se sabía de los demás no se pierde
+    assert.deepStrictEqual(mergeOutcome(first, { freed: 0, wslDone: null, failed: true, results: [] }), { freed: 10, wslDone: "ok", failed: true, results: first.results });
     console.log("gameprep.js (tarjeta) ok");
   }
 }
