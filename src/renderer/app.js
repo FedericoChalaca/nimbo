@@ -54,6 +54,20 @@ let edge = "top"; // dónde vive Nimbo (lo dice main)
 // las pastillas van a su lado (layoutInBar).
 let inBar = false, barH = 0, pillFocused = false;
 const barMode = () => inBar && edge === "bottom" && !mini;
+// En la barra las pastillas viven guardadas detrás de Nimbo: salen de él al pasarle el mouse y se guardan al alejarlo; con una abierta
+// se quedan, para pasar de una a otra. Su campo en la barra no cambia (los íconos de tus programas no se mueven al entrar y salir).
+const FOLD_MS = 650; // lo que tardan en guardarse al sacar el mouse: alcanza para ir de Nimbo a la primera pastilla
+let pillsOut = false, overNimbo = false, foldTimer = 0;
+function setPills(out) {
+  if (out === pillsOut) return;
+  pillsOut = out;
+  appsBox.classList.toggle("folded", !out);
+  reportHitRects(); // ya: guardadas no atrapan el mouse, y recién salidas se tienen que poder tocar
+}
+function syncPills() {
+  if (overNimbo || openApp) { clearTimeout(foldTimer); foldTimer = 0; setPills(true); }
+  else if (pillsOut && !foldTimer) foldTimer = setTimeout(() => { foldTimer = 0; if (!overNimbo && !openApp) setPills(false); }, FOLD_MS);
+}
 let anchorF = 0.5; // dónde está a lo largo del borde (0 = pegado a la izquierda/arriba, 1 = a la derecha/abajo)
 const EDGE_CLASSES = ["edge-top", "edge-bottom", "edge-left", "edge-right", "edge-float"];
 const curEdge = () => edge; // arrastrando, la isla conserva su forma (con sus franjas); solo al soltar cambia
@@ -74,6 +88,7 @@ function layout() {
   if (pf !== pillFocused) { pillFocused = pf; api.pillOpen?.(pf); }
   if (barMode()) return layoutInBar();
   root.classList.remove("inbar");
+  appsBox.classList.remove("folded"); // fuera de la barra las pastillas salen en su caja, como siempre
   if (appsBox.parentNode !== content) content.insertBefore(appsBox, document.getElementById("live"));
   // El cuadro para escribirle a Claude vive en la barra de arriba (a la derecha de Nimbo) mientras está abierto: así abajo queda todo el
   // espacio para tus programas y las pastillas (antes se cortaban y no se podía bajar). Al cerrarse vuelve a su sitio en #content.
@@ -177,12 +192,21 @@ function layoutInBar() {
   if (chat.parentNode !== content) content.insertBefore(chat, answerBox);
   if (ticker.parentNode !== bar) bar.prepend(ticker, mailBtn, waBtn, pips);
   if (appsBox.parentNode !== wrap) wrap.append(appsBox);
+  syncPills();
+  appsBox.classList.toggle("folded", !pillsOut);
   const open = [...content.children].some((e) => !e.classList.contains("hidden") && !e.classList.contains("appback")); // «← Volver» no se ve en la barra: solo no es una tarjeta
   root.classList.toggle("open", open);
   // Las pastillas con su nombre; si no caben, solo su nube y su número (el nombre sale al pasar el mouse)
   const lead = barH * 1.3, room = innerWidth - 28 - lead, pills = !appsBox.classList.contains("hidden") && appsBox.children.length > 0;
   appsBox.classList.remove("compact");
   if (pills && appsBox.offsetWidth > room) appsBox.classList.add("compact");
+  // De dónde sale cada una: del centro de la nube (--dx, visto desde su puesto), en orden (--i de --n)
+  [...appsBox.children].forEach((p, i, all) => {
+    const dx = `${Math.round(-lead / 2 - p.offsetLeft - p.offsetWidth / 2)}px`;
+    if (p.style.getPropertyValue("--dx") !== dx) p.style.setProperty("--dx", dx);
+    if (p.style.getPropertyValue("--i") !== String(i)) p.style.setProperty("--i", i);
+    if (p.style.getPropertyValue("--n") !== String(all.length)) p.style.setProperty("--n", all.length);
+  });
   const rowW = Math.ceil(pills ? lead + Math.min(room, appsBox.offsetWidth) + 6 : barH * 1.25);
   wrap.classList.toggle("closing", rowW < lastSize.w - 1);
   wrap.style.setProperty("--w", `${rowW}px`);
@@ -1889,6 +1913,16 @@ window.handleHook = handle; // para probar a mano desde la consola
 api.onHook(handle);
 api.onMuted((m) => { muted = m; if (m) stopSpeaking(); });
 
+// En la barra: ¿el mouse está sobre Nimbo (o sobre sus pastillas, si ya salieron)? De eso depende que salgan o se guarden (syncPills)
+api.onCursor(({ x, y }) => {
+  if (!barMode()) return;
+  const inside = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+  // «hovering» lo pone main (hover): si él dice que el mouse no está sobre nada tocable (o Nimbo está en modo fantasma), no cuenta
+  const over = !dragging && root.classList.contains("hovering") && (inside(hit) || (pillsOut && inside(appsBox)));
+  if (over !== overNimbo) { overNimbo = over; syncPills(); }
+});
+api.onHover((on) => { if (!on && overNimbo) { overNimbo = false; syncPills(); } }); // salió sin moverse (cambió lo tocable bajo el mouse)
+
 // --- Ojos que siguen el cursor ---
 api.onCursor(({ x, y }) => {
   const r = svg.getBoundingClientRect();
@@ -1938,7 +1972,8 @@ function reportHitRects() {
   const row = barMode() && !dragging ? wrap.getBoundingClientRect() : null;
   const rowKey = row ? `${Math.round(row.left)},${Math.round(row.width)}` : "";
   if (rowKey !== lastRow) { lastRow = rowKey; api.barRow(row ? { x: Math.round(row.left), w: Math.round(row.width) } : null); }
-  const rects = [...document.querySelectorAll(mini ? "#hit" : barMode() ? "#hit, .solid, #apps, #nimbo.open #content" : "#hit, .solid")]
+  // …con las pastillas guardadas, la fila no cuenta (solo la nube): su campo vacío en la barra no atrapa el mouse ni abre el menú de inicio
+  const rects = [...document.querySelectorAll(mini ? "#hit" : !barMode() ? "#hit, .solid" : pillsOut ? "#hit, .solid, #apps, #nimbo.open #content" : "#hit, #dock, #info, #nimbo.open #content")]
     .map((e) => e.getBoundingClientRect())
     .filter((r) => r.width && r.height)
     .map((r) => ({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) }));

@@ -689,6 +689,16 @@
   #nimbo.inbar #apps .pill { flex: none; white-space: nowrap; }
   #nimbo.inbar #apps.compact .pill { padding-right: 7px; }
   #nimbo.inbar #apps.compact .pill span { display: none; }
+  /* Las pastillas viven guardadas detrás de Nimbo (.folded, app.js: syncPills) y salen de él al pasarle el mouse: cada una viaja desde
+     la nube hasta su puesto (--dx lo mide layoutInBar), una tras otra; al guardarse vuelven en el orden contrario. Salir es una
+     animación y no una transición para que, ya afuera, respondan al mouse sin el retraso del turno. La nube queda por encima. */
+  #nimbo.inbar #char { z-index: 2; }
+  #nimbo.inbar #apps { z-index: 1; }
+  #nimbo.inbar #apps:not(.folded) .pill { animation: pill-out .42s cubic-bezier(.3, 1.3, .5, 1) backwards; animation-delay: calc(var(--i, 0) * 34ms); }
+  #nimbo.inbar #apps.folded { pointer-events: none; }
+  #nimbo.inbar #apps.folded .pill { transform: translateX(var(--dx, -40px)) scale(.3); opacity: 0; pointer-events: none;
+    transition: transform .26s cubic-bezier(.5, 0, .75, .3), opacity .2s ease-in .06s; transition-delay: calc((var(--n, 1) - 1 - var(--i, 0)) * 22ms); }
+  @keyframes pill-out { from { transform: translateX(var(--dx, -40px)) scale(.3); opacity: 0; } 45% { opacity: 1; } }
   #nimbo.inbar #content { top: auto !important; bottom: calc(var(--barh) + 10px); left: calc(var(--f, 0) * (var(--w) - var(--cw)) + (1 - 2 * var(--f, 0)) * 12px); right: auto; width: var(--cw);
     box-sizing: border-box; padding: 8px; border-radius: 16px; background: #000; animation: card-in .22s cubic-bezier(.3, 1.2, .4, 1);
     box-shadow: 0 12px 34px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .09); }

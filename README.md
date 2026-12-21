@@ -341,7 +341,7 @@ Nothing polls: Google Drive notifies Nimbo when the document changes (through a 
 
 | Action | Result |
 |---|---|
-| Hover | Pills appear (Chats, Trello, GitHub, Spotify, WhatsApp, Reminders). Click one to see its detail. |
+| Hover | Pills appear (Chats, Trello, GitHub, Spotify, WhatsApp, Reminders). Click one to see its detail. As your taskbar they live tucked behind Nimbo: they fly out of him, one after another, when you hover him and tuck themselves back when you move away. |
 | Click | Opens or closes the chat. |
 | Click the green button | Opens the WhatsApp summary. |
 | 🖥 in the chat | Takes a screenshot of the screen where your cursor is and attaches it. Click the thumbnail to remove it. |

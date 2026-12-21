@@ -341,7 +341,7 @@ Nada revisa cada tanto: Google Drive le avisa a Nimbo cuando el documento cambia
 
 | Acción | Qué pasa |
 |---|---|
-| Pasar el mouse | Aparecen las píldoras (Chats, Trello, GitHub, Spotify, WhatsApp, Pendientes). Toca una para ver su detalle. |
+| Pasar el mouse | Aparecen las píldoras (Chats, Trello, GitHub, Spotify, WhatsApp, Pendientes). Toca una para ver su detalle. Como barra de tareas viven guardadas detrás de Nimbo: salen de él, una tras otra, al pasarle el mouse y se guardan solas al alejarlo. |
 | Un clic | Abre o cierra el chat. |
 | Clic en el botón verde | Abre el resumen de WhatsApp. |
 | 🖥 en el chat | Toma un pantallazo de la pantalla donde está el cursor y lo adjunta. Toca la miniatura para quitarlo. |
