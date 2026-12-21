@@ -819,6 +819,40 @@ const NIMBO_EN = {
   "Elige tu ciudad en la pastilla Widgets": "Pick your city in the Widgets pill",
   "Tu nota rápida: tócala para escribir": "Your quick note: click it to write",
   "No pude leer tu nota ahora mismo.": "Couldn't read your note right now.",
+  "Preparar el PC para jugar…": "Get the PC ready to play…",
+  "Preparar para jugar": "Get ready to play",
+  "Jugar": "Play",
+  "cierra lo abierto antes de abrir el juego": "close what's open before starting the game",
+  "Cierra lo abierto antes de abrir un juego": "Close what's open before starting a game",
+  "Memoria en uso: {0} de {1}": "Memory in use: {0} of {1}",
+  "Estás con batería: conecta el cargador, que sin él el juego va más lento.": "You're on battery: plug in the charger, the game runs slower without it.",
+  "Claude está trabajando ahora: si cierras su programa, se queda a medias.": "Claude is working right now: if you close its app, it stops halfway.",
+  "Cerrar lo marcado · {0}": "Close what's ticked · {0}",
+  "Nada marcado": "Nothing ticked",
+  "Abiertos": "Open",
+  "se les pide cerrar, como con la X": "asked to close, like clicking the X",
+  "No tienes ningún programa abierto.": "You have no programs open.",
+  "En segundo plano": "In the background",
+  "sin ventana: se cierran de una, sin preguntar": "no window: closed straight away, without asking",
+  "Linux (WSL) y Docker": "Linux (WSL) and Docker",
+  "se apaga como un computador: lo que corra ahí se detiene": "shuts down like a computer: whatever runs there stops",
+  "Volver a mirar": "Look again",
+  "Si alguno pregunta si guardas, se queda abierto esperándote. Si no sabes qué es algo, déjalo sin marcar.": "If one asks whether to save, it stays open waiting for you. If you don't know what something is, leave it unticked.",
+  "{0} · corre como administrador: no se deja cerrar": "{0} · runs as administrator: can't be closed",
+  "Listo: {0} más libres. Ya puedes abrir el juego.": "Done: {0} more free. You can start the game now.",
+  "Listo. Ya puedes abrir el juego.": "Done. You can start the game now.",
+  "{0}: sigue abierto. Mira si te está preguntando algo.": "{0}: still open. Check whether it's asking you something.",
+  "Forzar cierre": "Force close",
+  "¿Seguro? Se pierde lo que no guardaste": "Sure? Anything unsaved is lost",
+  "{0}: no se deja cerrar (corre como administrador).": "{0}: can't be closed (runs as administrator).",
+  "{0}: se cerró y volvió a abrirse solo.": "{0}: closed and reopened by itself.",
+  "No pude apagar Linux (WSL).": "Couldn't shut down Linux (WSL).",
+  "Ver qué quedó abierto": "See what's still open",
+  "Cerrando…": "Closing…",
+  "Les estoy pidiendo cerrar. Puede tardar unos segundos.": "I'm asking them to close. It can take a few seconds.",
+  "No pude mirar tus programas abiertos.": "Couldn't look at your open programs.",
+  "Reintentar": "Retry",
+  "Mirando qué tienes abierto…": "Looking at what you have open…",
   "Widgets en el escritorio": "Desktop widgets",
   "Mostrarlos": "Show them",
   "Organizarlos…": "Arrange them…",
@@ -929,7 +963,7 @@ if (typeof module !== "undefined" && require.main === module) {
   const fs = require("fs");
   const path = require("path");
   const missing = [];
-  for (const file of ["src/renderer/app.js", "src/renderer/voice.js", "src/renderer/village.js", "src/renderer/lol-page.js", "src/renderer/bar-page.js", "src/renderer/widgets.js", "src/renderer/desk-page.js", "src/renderer/options-page.js", "src/main/alerts.js", "src/renderer/index.html", "src/main/main.js", "src/renderer/voice.js", "src/main/orchestrator.js", "src/main/plan.js"]) {
+  for (const file of ["src/renderer/app.js", "src/renderer/voice.js", "src/renderer/village.js", "src/renderer/lol-page.js", "src/renderer/bar-page.js", "src/renderer/widgets.js", "src/renderer/gameprep.js", "src/renderer/desk-page.js", "src/renderer/options-page.js", "src/main/alerts.js", "src/renderer/index.html", "src/main/main.js", "src/renderer/voice.js", "src/main/orchestrator.js", "src/main/plan.js"]) {
     const code = fs.readFileSync(path.join(__dirname, "..", "..", file), "utf8");
     // t("clave"…  y también  t(cond ? "clave uno" : "clave dos"…
     for (const m of code.matchAll(/\bt\((?:[^"()]*\? )?"((?:\\.|[^"\\])*)"(?: : "((?:\\.|[^"\\])*)")?/g)) {

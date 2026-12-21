@@ -1,0 +1,30 @@
+/* La tarjeta «Preparar para jugar» (gameprep.js): la lista de lo abierto con sus casillas y el botón que lo cierra. */
+.gp { color: #eceef2; font-size: 12px; }
+.gp p { margin: 0; }
+.gp-ram { color: #b9bec7; }
+.gp-warn { margin-top: 6px !important; padding: 6px 9px; border-radius: 9px; background: rgba(255, 176, 32, .12); color: #ffcf7a; line-height: 1.35; }
+.gp h4 { display: flex; align-items: baseline; gap: 8px; margin: 11px 0 3px; font-size: 11px; font-weight: 600; color: #8f959e; letter-spacing: .02em; }
+.gp small { font-weight: 400; color: #6b717a; }
+.gp-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; cursor: pointer; }
+.gp-row:hover { background: rgba(255, 255, 255, .05); }
+.gp-row.off { opacity: .55; cursor: default; }
+.gp-row input { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--c); cursor: inherit; }
+.gp-row img, .gp-noicon { flex: none; width: 18px; height: 18px; font-size: 14px; line-height: 18px; text-align: center; }
+.gp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-name small { margin-left: 7px; }
+.gp-row b { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; color: #b9bec7; white-space: nowrap; }
+.gp-foot { display: flex; gap: 6px; margin-top: 10px; }
+/* En la lista el botón se queda pegado abajo mientras te desplazas (el fondo tapa las filas que pasan por detrás) */
+.gp[data-view="list"] .gp-foot { position: sticky; bottom: -12px; margin: 8px -6px -6px; padding: 8px 6px 10px; border-radius: 12px;
+  background: rgba(27, 24, 29, .94); backdrop-filter: blur(8px); }
+.gp-go { flex: 1; background: var(--c); color: #1c0a14; }
+.gp-go:hover { background: var(--c); filter: brightness(1.1); transform: none; }
+.gp-go:disabled { opacity: .4; cursor: default; filter: none; }
+.gp-go.quiet { background: #2a2c31; color: #eceef2; }
+.gp-again { flex: none; padding: 7px 12px; }
+.gp-note { margin-top: 7px !important; color: #6b717a; font-size: 11px; line-height: 1.35; }
+.gp-done { margin: 2px 0 8px !important; font-size: 13px; color: #f2f3f5; }
+.gp-res { display: flex; align-items: center; gap: 8px; margin-bottom: 6px !important; color: #ffcf7a; line-height: 1.35; }
+.gp-res span { flex: 1; min-width: 0; }
+.gp-force { flex: none; padding: 3px 10px; font-size: 11px; }
+.gp-force[data-sure] { background: #7a2630; color: #ffe1e3; }

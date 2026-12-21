@@ -829,6 +829,13 @@ api.onPomo((raw) => widgets.setPomo(raw)); // …y lo que se toque allá
 // El clima de la pastilla (solo si escribiste tu ciudad): al arrancar y cada media hora
 setTimeout(() => widgets.refresh(), 9000);
 setInterval(() => widgets.refresh(), 30 * 60_000);
+// --- Preparar para jugar (gameprep.js): lo abierto con su memoria, para cerrarlo antes de abrir un juego. Solo Windows. Su pastilla
+// («Jugar») solo existe mientras la tienes abierta o está cerrando programas: se abre desde el menú de Nimbo, el de inicio o /jugar.
+const PREP = navigator.platform === "Win32";
+const gamePrep = createGamePrep({ el, t, api, locale: LOCALE, working: () => liveSessions().filter((s) => s.state === "working" || s.state === "thinking").length,
+  onChange: () => renderApps() });
+function openPrep() { if (PREP && openApp !== "prep") { appsBox.classList.remove("hidden"); pickPill("prep"); } }
+
 function appsList() {
   const out = [{ id: "chats", name: "Chats", color: "#d97757", count: liveSessions().length }];
   out.push({ id: "widgets", name: "Widgets", color: "#7dd3fc", count: 1, badge: widgets.badge() }); // siempre de segunda: no corre a las demás
@@ -844,6 +851,7 @@ function appsList() {
   out.push({ id: "pend", name: t("Pendientes"), color: "#ffd23f", count: pendingList.length });
   // Al final: aparece a los pocos segundos de arrancar y, puesta de segunda, corría a todas las demás bajo el mouse
   if (activity.length) out.push({ id: "act", name: t("Actividad"), color: "#8b9cff", count: activity.length, badge: unseenActivity() ? String(unseenActivity()) : "✓" });
+  if (openApp === "prep" || gamePrep.busy()) out.push({ id: "prep", name: t("Jugar"), color: "#f472b6", count: 1, badge: "🎮" });
   return out.filter((a) => a.count > 0);
 }
 // Cada pastilla conserva SU botón y solo se le cambia lo que cambió (número, color, marca). Hasta la 0.9.64 se rehacían todas con cada
@@ -857,7 +865,12 @@ function renderApps() {
   if (key === lastApps) return;
   lastApps = key;
   // En la barra también salen en el menú de inicio (main las pasa); y la fila cambia de ancho
-  if (barMode()) { api.barPills(list.map((a) => ({ id: a.id, name: a.name, color: a.color, badge: a.badge ?? String(a.count) }))); requestAnimationFrame(relayout); }
+  if (barMode()) {
+    const menu = list.map((a) => ({ id: a.id, name: a.name, color: a.color, badge: a.badge ?? String(a.count) }));
+    if (PREP && !list.some((a) => a.id === "prep")) menu.push({ id: "prep", name: t("Preparar para jugar"), color: "#f472b6", badge: "🎮" }); // en el menú de inicio, siempre
+    api.barPills(menu);
+    requestAnimationFrame(relayout);
+  }
   const want = list.map((a) => {
     let p = pillEls.get(a.id);
     if (!p) {
@@ -889,7 +902,7 @@ function pickPill(id) {
   renderAppView();
 }
 // Una pastilla elegida en el menú de inicio de la barra
-api.onOpenPill((id) => { if (openApp !== id && appsList().some((a) => a.id === id)) { appsBox.classList.remove("hidden"); pickPill(id); } });
+api.onOpenPill((id) => { if (id === "prep") openPrep(); else if (openApp !== id && appsList().some((a) => a.id === id)) { appsBox.classList.remove("hidden"); pickPill(id); } });
 const listColor = (name = "") => (/bloq|block/i.test(name) ? "red" : /revisi|review/i.test(name) ? "purple" : /proceso|progres|doing|haciendo/i.test(name) ? "blue" : "");
 function dueChip(iso) {
   if (!iso) return null;
@@ -913,6 +926,8 @@ function renderAppView() {
   const app = appsList().find((a) => a.id === openApp);
   // Los widgets ya a la vista no se vuelven a montar (se perdería lo que estés escribiendo en la nota): se repintan en su sitio
   if (app?.id === "widgets" && widgets.root.parentNode === appView && !appView.classList.contains("hidden")) { widgets.render(); return; }
+  // Lo mismo «Preparar para jugar»: rehacerla borraría lo que acabas de marcar y volvería a leer todos los programas
+  if (app?.id === "prep" && gamePrep.root.parentNode === appView && !appView.classList.contains("hidden")) return;
   // "Chats" usa sus dos cajas de siempre (lista de chats + vista en vivo) en vez de #appview.
   const chats = app?.id === "chats";
   if (chats && sessionBox.classList.contains("hidden")) {
@@ -1293,6 +1308,9 @@ function renderAppView() {
       head.append(toDesk);
     }
     rows.push(widgets.render());
+  } else if (app.id === "prep") {
+    head.append(el("span", "sub", t("cierra lo abierto antes de abrir el juego")));
+    rows.push(gamePrep.render());
   } else if (app.id === "pend") {
     head.append(el("span", "sub", t("tus recordatorios")));
     for (const p of pendingList.slice(0, 6)) {
@@ -2703,6 +2721,7 @@ const slashBox = document.getElementById("slash");
 const COMMANDS = [
   { cmd: "/nuevo", desc: t("Empieza una conversación nueva"), run: async () => { await api.chatCmd("new"); return t("Listo: empezamos de cero. 🧹"); } },
   { cmd: "/pantalla", desc: t("Adjunta un pantallazo de tu pantalla"), run: () => { shotBtn.click(); } },
+  ...(navigator.platform === "Win32" ? [{ cmd: "/jugar", desc: t("Cierra lo abierto antes de abrir un juego"), run: () => { openPrep(); } }] : []),
   { cmd: "/modelo", arg: "haiku · sonnet · opus", desc: t("Cambia el modelo del chat"), run: async (a) => {
     const r = await api.chatCmd("model", a.toLowerCase());
     return r?.changed ? t("Ahora contesto con {0}.", MODEL_NAME(r.model)) : t("Modelo actual: {0}. Escribe /modelo haiku, sonnet u opus.", MODEL_NAME(r?.model) || t("el de tu claude"));

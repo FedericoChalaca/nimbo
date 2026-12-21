@@ -116,6 +116,10 @@ contextBridge.exposeInMainWorld("nimbo", {
   note: () => ipcRenderer.invoke("note"),
   noteSet: (text) => ipcRenderer.send("note-set", String(text ?? "")),
   deskOrganize: () => ipcRenderer.send("desk-organize"), // poner y organizar los widgets en el escritorio (Windows)
+  // Preparar el PC para jugar (Windows): lo abierto con su memoria, recordar qué marcaste y cerrar lo marcado
+  prepList: () => ipcRenderer.invoke("prep-list"), // { ram, rows: [{ key, name, icon, mem, kind, locked, on }], wsl } | null
+  prepPick: (key, on) => ipcRenderer.send("prep-pick", String(key), on === true),
+  prepClose: (req) => ipcRenderer.invoke("prep-close", { keys: (req?.keys ?? []).map(String), wsl: req?.wsl === true, force: req?.force === true }),
   pomoPush: (raw) => ipcRenderer.send("pomo", String(raw ?? "")), // el temporizador de enfoque, para los widgets del escritorio
   onPomo: (fn) => ipcRenderer.on("pomo", (_e, raw) => fn(raw)), // …y lo que se tocó allá
   agendaOpen: (link) => ipcRenderer.send("agenda-open", String(link)),

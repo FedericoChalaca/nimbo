@@ -22,6 +22,7 @@ const { createWindows, AUMID } = require("../integrations/windows");
 const { shellIcons } = require("../integrations/startapps");
 const { createVitals, createMeter } = require("./vitals");
 const { findCity, fetchWeather } = require("../integrations/weather");
+const { createGamePrep } = require("../integrations/gameprep");
 const { createAttention } = require("./attention");
 const { createHealth, googleBootIssue } = require("./health");
 const hooks = require("./install-hooks");
@@ -1040,6 +1041,20 @@ const desk = createDesk({
   log: (line) => barraLog(line),
 });
 ipcMain.on("desk-organize", (e) => { if (fromIsland(e)) desk.organize(); });
+// Preparar el PC para jugar (gameprep.js, solo Windows): la tarjeta lista lo abierto con su memoria y cierra lo que marques.
+// Lo que marcas o desmarcas queda en prefs.gamePrep. Nada se cierra solo: siempre es el botón de la tarjeta.
+const gamePrep = createGamePrep({
+  binDir: path.join(app.getPath("userData"), "bin"),
+  load: () => prefs.gamePrep,
+  save: (g) => { prefs.gamePrep = g; savePrefs(); },
+  iconOf: (file) => iconOf(file),
+  onBattery: () => powerMonitor.isOnBatteryPower(),
+  log: (line) => barraLog(line),
+});
+const openPrep = () => { if (win && !win.isDestroyed()) win.webContents.send("open-pill", "prep"); };
+ipcMain.handle("prep-list", (e) => (fromIsland(e) ? gamePrep.list().catch((err) => { barraLog("preparar para jugar: " + err.message); return null; }) : null));
+ipcMain.on("prep-pick", (e, key, on) => { if (fromIsland(e)) gamePrep.pick(String(key), on === true); });
+ipcMain.handle("prep-close", (e, req) => (fromIsland(e) ? gamePrep.close(req).catch((err) => { barraLog("preparar para jugar: " + err.message); return null; }) : null));
 app.on("before-quit", () => desk.stop());
 // La agenda (pastilla): tus próximos eventos de Google Calendar.
 ipcMain.handle("agenda", async () => (google.connected() ? google.events(7).catch(() => null) : null));
@@ -2009,6 +2024,7 @@ function menuTemplate() {
     },
     { id: "new-chat", label: t("Nueva conversación"), click: () => { orchestrator.reset(); aiHistory.clear(); } },
     { id: "village", label: t("Aldea de agentes"), click: () => village.open() },
+    { id: "prep", label: t("Preparar el PC para jugar…"), visible: process.platform === "win32", click: openPrep },
     { type: "separator" },
     {
       id: "phone-alerts", label: t("Avisos al celular (Telegram)"),
@@ -2107,7 +2123,7 @@ function menuTemplate() {
 }
 // El menú rápido (clic derecho en Nimbo y en su ícono de la bandeja): lo de todos los días a la vista y el resto en «Más opciones».
 // (Hasta la 0.9.64 eran los 32 renglones seguidos: no cabía en la pantalla y había que bajar con una flecha.)
-const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "update-now"], ["mini", "taskbar", "desk", "dock", "theme", "mute"]];
+const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "prep", "update-now"], ["mini", "taskbar", "desk", "dock", "theme", "mute"]];
 function quickMenu() {
   const all = menuTemplate().filter((m) => m.type !== "separator" && m.visible !== false);
   const pick = (id) => all.find((m) => m.id === id);
