@@ -5,6 +5,7 @@
 // escritorio.cs la mantiene en el fondo y la sube con «Mostrar escritorio» (Win+D) y mientras organizas los widgets.
 // Además de los widgets hay carpetas: fichas que agrupan lo que tienes en el escritorio de Windows (accesos directos, archivos) y lo
 // abren con un clic. No mueven ni borran nada: solo guardan qué rutas van en cada una.
+// «Despejar el escritorio» (bare) esconde los iconos de Windows mientras los widgets estén puestos: solo se ve lo de tus carpetas.
 const { BrowserWindow, ipcMain, screen } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
@@ -22,8 +23,8 @@ const cleanName = (s) => String(s ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ")
 /** Las rutas de una carpeta: completas, sin repetir y sin caracteres de control. Que existan y sean del escritorio lo decide quien las abre. */
 const cleanApps = (list) => [...new Set((Array.isArray(list) ? list : []).filter((p) => typeof p === "string" && p.length <= 400 && path.isAbsolute(p) && !/[\u0000-\u001f]/.test(p)))].slice(0, MAX_APPS);
 /**
- * Lo guardado (prefs.desk), saneado: { on, items }. items: [{ id, x, y, size, clear }] en px del área de trabajo; null = nadie los ha
- * organizado (salen los de fábrica). Una carpeta lleva además { name, apps: [rutas] }.
+ * Lo guardado (prefs.desk), saneado: { on, items, bare }. items: [{ id, x, y, size, clear }] en px del área de trabajo; null = nadie los ha
+ * organizado (salen los de fábrica). Una carpeta lleva además { name, apps: [rutas] }. bare: los iconos de Windows escondidos.
  */
 function cleanDesk(raw) {
   const num = (n, max) => (Number.isFinite(Number(n)) ? Math.max(0, Math.min(max, Math.round(Number(n)))) : 0);
@@ -39,7 +40,7 @@ function cleanDesk(raw) {
     ? raw.items.filter(mine).map((i) => ({ id: i.id, x: num(i.x, 20_000), y: num(i.y, 20_000), size: num(i.size, SIZES - 1), clear: i.clear === true,
       ...(FOLDER.test(i.id) ? { name: cleanName(i.name), apps: cleanApps(i.apps) } : {}) }))
     : null;
-  return { on: raw?.on === true, items };
+  return { on: raw?.on === true, items, bare: raw?.bare === true };
 }
 /**
  * Lo que hay en tu escritorio (solo el primer nivel de cada carpeta de `dirs`): { list: [{ path, name }] por nombre, whole }.
@@ -100,7 +101,7 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
   let state = cleanDesk(load());
   const alive = () => !!win && !win.isDestroyed();
   const mine = (e) => alive() && e.sender === win.webContents;
-  const tell = () => { if (alive()) win.webContents.send("desk-state", { items: state.items, edit }); };
+  const tell = () => { if (alive()) win.webContents.send("desk-state", { items: state.items, edit, bare: state.bare }); };
 
   // --- escritorio.cs: el que la deja en el fondo (y arriba mientras se organiza) ---
   function keep() {
@@ -108,7 +109,9 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
     try {
       if (!keeper) {
         const exe = ensureExe(binDir, path.join(__dirname, "..", "integrations", "escritorio.cs"), "escritorio");
-        const child = spawn(exe, [String(process.pid)], { windowsHide: true });
+        // detached: suelto, sobrevive a Nimbo si lo cierran de golpe; nota que ya no está (se le cierra la entrada), devuelve los
+        // iconos de Windows que tuviera escondidos y se va. Sin eso Node lo mataría junto con Nimbo y quedarían escondidos.
+        const child = spawn(exe, [String(process.pid)], { windowsHide: true, detached: true });
         child.stdin.on("error", () => {});
         // Si se cae con los widgets puestos se relanza (pocas veces: en bucle sería peor). Sin él nada la deja en el fondo: se quitan.
         // Si ni siquiera arranca (un antivirus lo borró o lo bloqueó) llega `error` y nunca `exit`: es lo mismo.
@@ -126,7 +129,7 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
         child.stdout.on("data", () => { if (keeper === child && alive() && !placed) { placed = true; applyShape(); } });
         keeper = child;
       }
-      keeper.stdin.write(`desk ${win.getNativeWindowHandle().readUInt32LE(0)} ${edit ? 1 : 0}\n`);
+      keeper.stdin.write(`desk ${win.getNativeWindowHandle().readUInt32LE(0)} ${edit ? 1 : 0} ${state.bare ? 1 : 0}\n`);
     } catch (e) { log("escritorio: no pude lanzar el ayudante (" + e.message + "); sin él los widgets quedarían encima de tus ventanas, así que no se muestran"); close(); }
   }
   function release() { const k = keeper; keeper = null; try { k?.stdin.end(); } catch {} }
@@ -185,9 +188,20 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
     if (state.on) open(); else close();
     onChange();
   }
+  /** Despejar el escritorio: esconder (o devolver) los iconos de Windows. Con los widgets apagados solo queda anotado: no hay quien los esconda. */
+  function setBare(on) {
+    on = on === true;
+    if (state.bare === on) return;
+    state = { ...state, bare: on };
+    save(state);
+    keep(); // el ayudante se entera con la misma orden que lo deja en su sitio
+    tell();
+    onChange();
+  }
 
-  ipcMain.handle("desk-state", (e) => (mine(e) ? { items: state.items, edit } : null));
-  ipcMain.on("desk-save", (e, items) => { if (!mine(e)) return; state = cleanDesk({ on: true, items }); save(state); });
+  ipcMain.handle("desk-state", (e) => (mine(e) ? { items: state.items, edit, bare: state.bare } : null));
+  ipcMain.on("desk-save", (e, items) => { if (!mine(e)) return; state = cleanDesk({ on: true, items, bare: state.bare }); save(state); });
+  ipcMain.on("desk-bare", (e, on) => { if (mine(e)) setBare(on === true); });
   ipcMain.on("desk-shape", (e, list) => { if (!mine(e)) return; const b = win.getBounds(); rects = cleanRects(list, b.width, b.height, win.webContents.getZoomFactor()); applyShape(); });
   // Si la página pide el modo en el que main ya está, se le repite el estado: así vuelven a coincidir si alguna vez se descuadran
   ipcMain.on("desk-edit", (e, on) => { if (!mine(e)) return; if (edit === (on === true)) tell(); else setEdit(on); });
@@ -243,6 +257,8 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
   return {
     on: () => state.on,
     editing: () => edit,
+    bare: () => state.bare,
+    setBare,
     /** Al arrancar Nimbo: si los dejaste prendidos, salen. */
     start() { if (state.on) open(); },
     toggle,
@@ -276,11 +292,11 @@ module.exports = { createDesk, cleanDesk, cleanRects, listDesktop, iconBatches, 
 // Autoprueba: `node src/main/desk.js`
 if (require.main === module) {
   const assert = require("assert");
-  assert.deepStrictEqual(cleanDesk(undefined), { on: false, items: null });
-  assert.deepStrictEqual(cleanDesk({ on: "sí", items: "x" }), { on: false, items: null });
-  assert.deepStrictEqual(cleanDesk({ on: true, items: [] }), { on: true, items: [] }); // los quitó todos: no vuelven los de fábrica
+  assert.deepStrictEqual(cleanDesk(undefined), { on: false, items: null, bare: false });
+  assert.deepStrictEqual(cleanDesk({ on: "sí", items: "x", bare: "sí" }), { on: false, items: null, bare: false });
+  assert.deepStrictEqual(cleanDesk({ on: true, items: [], bare: true }), { on: true, items: [], bare: true }); // los quitó todos: no vuelven los de fábrica
   assert.deepStrictEqual(cleanDesk({ on: true, items: [{ id: "clock", x: 12.6, y: -5, size: 9, clear: 1 }, { id: "clock", x: 1, y: 1 }, { id: "virus", x: 1, y: 1 }, null, { id: "note", x: "40", y: 1e9, size: 2, clear: true }] }),
-    { on: true, items: [{ id: "clock", x: 13, y: 0, size: 3, clear: false }, { id: "note", x: 40, y: 20_000, size: 2, clear: true }] });
+    { on: true, items: [{ id: "clock", x: 13, y: 0, size: 3, clear: false }, { id: "note", x: 40, y: 20_000, size: 2, clear: true }], bare: false });
   assert.deepStrictEqual(cleanRects([{ x: 10.4, y: 20, width: 100, height: 50 }, { x: -5, y: 0, width: 30, height: 9999 }, { x: 900, y: 0, width: 10, height: 10 }, { x: "a" }, null], 800, 600),
     [{ x: 10, y: 20, width: 100, height: 50 }, { x: 0, y: 0, width: 30, height: 600 }]);
   assert.deepStrictEqual(cleanRects("no", 800, 600), []);

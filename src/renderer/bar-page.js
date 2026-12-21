@@ -139,7 +139,12 @@
       clock.title = d.toLocaleDateString(LOCALE, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
     }
     tick(); setInterval(tick, 5000);
-    sys.append(peek, quick, clock);
+    // En la esquina, como en Windows: mostrar el escritorio (minimiza todo; otro clic lo devuelve). Pegado al borde: se le atina sin mirar.
+    const corner = el("button"); corner.id = "desktop"; corner.type = "button";
+    corner.title = t("Mostrar el escritorio (minimiza todo; otro clic lo devuelve)");
+    corner.setAttribute("aria-label", corner.title);
+    corner.onclick = () => api.key("desktop");
+    sys.append(peek, quick, clock, corner);
     if (DEMO && P.get("slot")) slot = { x: Number(P.get("slot")), w: 300 };
 
     renderTasks();

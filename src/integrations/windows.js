@@ -153,8 +153,8 @@ function createWindows({ binDir, onApps, onAutoHide = () => {}, onError = () => 
     },
     /** Muestra unos segundos la barra de Windows (para llegar a los íconos del sistema). */
     peek() { send("peek"); },
-    /** Teclas del sistema, de una lista fija: volumen y los paneles de Windows (ajustes rápidos, calendario). */
-    key(name) { const k = { mute: "vk 173", voldown: "vk 174", volup: "vk 175", quick: "win 65", calendar: "win 78" }[name]; if (k) send(k); },
+    /** Órdenes del sistema, de una lista fija: volumen, los paneles de Windows (ajustes rápidos, calendario) y mostrar el escritorio. */
+    key(name) { const k = { mute: "vk 173", voldown: "vk 174", volup: "vk 175", quick: "win 65", calendar: "win 78", desktop: "desktop" }[name]; if (k) send(k); },
     state() { send("state"); },
     /** Mientras se arrastra a Nimbo: el programa avisa cuando sueltan el botón izquierdo (por si la página no se entera). */
     watchLeft() { send("watchlb"); },

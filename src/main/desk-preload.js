@@ -4,12 +4,13 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("desk", {
-  state: () => ipcRenderer.invoke("desk-state"), // { items, edit }
+  state: () => ipcRenderer.invoke("desk-state"), // { items, edit, bare }
   onState: (fn) => ipcRenderer.on("desk-state", (_e, s) => fn(s)),
   save: (items) => ipcRenderer.send("desk-save", items), // [{ id, x, y, size, clear }]; una carpeta, además { name, apps: [rutas] }
   shape: (rects) => ipcRenderer.send("desk-shape", rects), // dónde están las fichas: fuera de ahí la ventana deja pasar el mouse
   edit: (on) => ipcRenderer.send("desk-edit", on === true), // organizar los widgets
   off: () => ipcRenderer.send("desk-off"),
+  bare: (on) => ipcRenderer.send("desk-bare", on === true), // despejar el escritorio: esconder (o devolver) los iconos de Windows
   openCard: (folder) => ipcRenderer.send("desk-card", typeof folder === "string" ? folder : ""), // la tarjeta «Widgets» de la isla (ahí se escribe); con el id de una carpeta, para ponerle nombre
   desktop: () => ipcRenderer.invoke("desk-desktop"), // { whole, list: [{ path, name, icon }] }: lo que hay en tu escritorio de Windows
   onDesktop: (fn) => ipcRenderer.on("desk-desktop", () => fn()), // llegaron iconos que faltaban: vale la pena volver a pedirla

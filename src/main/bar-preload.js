@@ -14,7 +14,7 @@ contextBridge.exposeInMainWorld("bar", {
   start: () => ipcRenderer.send("bar-start"), // abrir o cerrar el menú de inicio
   close: () => ipcRenderer.send("bar-close"),
   launch: (id) => ipcRenderer.send("bar-launch", String(id)), // abrir un programa del menú de inicio
-  key: (name) => ipcRenderer.send("bar-key", String(name)), // quick · calendar · volup · voldown · mute · peek
+  key: (name) => ipcRenderer.send("bar-key", String(name)), // quick · calendar · volup · voldown · mute · peek · desktop
   taskDo: (action, h) => ipcRenderer.send("task-do", action, h), // focus · min · close de una ventana de la lista
   taskLaunch: (key) => ipcRenderer.send("task-launch", String(key)), // abrir un anclado que está cerrado
   taskMenu: (key) => ipcRenderer.send("task-menu", String(key)), // clic derecho: anclar / quitar / cerrar

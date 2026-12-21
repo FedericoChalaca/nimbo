@@ -2,7 +2,9 @@
 // programas) y la vuelve a poner encima del escritorio mientras dure «Mostrar escritorio» (Win+D): ahí Windows sube el escritorio
 // por encima de todo lo que no esté «siempre encima», y la ventana del fondo quedaría tapada. Lo compila windows.js (ensureExe) con el csc.exe que trae Windows y lo
 // lanza main/desk.js.
-// Órdenes por la entrada estándar:  desk <hwnd> [1]   (1 = dejarla arriba: estás organizando los widgets)  ·  desk 0 = soltarla
+// Órdenes por la entrada estándar:  desk <hwnd> [0|1] [0|1]  ·  desk 0 = soltarla
+//   el primer 1 = dejarla arriba (estás organizando los widgets); el segundo 1 = «despejar el escritorio»: esconder los iconos de
+//   Windows para que solo se vea lo de Nimbo (ver Icons). Vuelven con un 0, y siempre que este programa se va.
 // A cada orden responde «ok» por la salida cuando la ventana ya quedó en su sitio (desk.js espera eso para mostrar las fichas).
 // Argumento: el id del proceso de Nimbo. Solo toca ventanas de ESE proceso, y si Nimbo deja de existir o cierra la entrada, se cierra.
 using System;
@@ -25,7 +27,12 @@ static class Escritorio {
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h, int cmd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr h, string name, IntPtr data);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h, string name);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr h, string name);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
+  const int GWL_STYLE = -16, WS_VISIBLE = 0x10000000, SW_HIDE = 0, SW_SHOWNA = 8;
   const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8, WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000, WS_EX_NOACTIVATE = 0x8000000;
   const uint FLAGS = 0x0001 | 0x0002 | 0x0010; // sin cambiar tamaño ni lugar, y sin quitarle el foco a nadie
   static readonly IntPtr TOP = IntPtr.Zero, BOTTOM = new IntPtr(1), TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
@@ -89,8 +96,52 @@ static class Escritorio {
     fresh = false;
   }
 
+  // --- «Despejar el escritorio»: los iconos de Windows escondidos mientras los widgets estén puestos ---
+  // Los iconos son una lista (SysListView32) dentro de la ventana del escritorio. Se esconde esa lista: nada se borra ni se mueve, no
+  // se cambia ningún ajuste de Windows, y cada icono sigue en su sitio para cuando vuelva. Vuelve con la orden contraria, cuando este
+  // programa se va (Nimbo se cerró, aunque sea de golpe: desk.js lo lanza suelto para que alcance) y sola si se reinicia el Explorador.
+  // La marca queda en la propia lista: así solo se devuelve lo que escondió Nimbo —no lo que escondiste tú en Windows (clic derecho →
+  // Ver → Mostrar iconos del escritorio) ni otro programa— aunque este programa se haya caído entre tanto y sea otro el que la devuelve.
+  // ponytail: si a este programa lo matan a la fuerza y Nimbo no vuelve a abrirse, la lista queda escondida hasta reiniciar el
+  // Explorador (o hasta quitar y poner «Mostrar iconos del escritorio» en Windows). Si pasa: que la devuelva también ventanas.cs.
+  const string MARK = "NimboDespejado";
+  static bool bare = false;
+  static IntPtr iconList = IntPtr.Zero;
+  static IntPtr IconList() {
+    if (iconList != IntPtr.Zero && IsWindow(iconList) && ClassOf(iconList) == "SysListView32") return iconList;
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      if (!IsDeskClass(ClassOf(h))) return true;
+      IntPtr view = FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null);
+      if (view != IntPtr.Zero) found = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+      return found == IntPtr.Zero;
+    }, IntPtr.Zero);
+    return iconList = found;
+  }
+  static bool HiddenInWindows() {
+    try {
+      using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced")) {
+        object v = k == null ? null : k.GetValue("HideIcons");
+        return v is int && (int)v == 1;
+      }
+    } catch { return false; }
+  }
+  // Sin esperar a que el Explorador responda (ShowWindowAsync): si está ocupado, este programa no se queda colgado con él
+  static void Icons() {
+    IntPtr list = IconList();
+    if (list == IntPtr.Zero) return;
+    bool vis = (GetWindowLong(list, GWL_STYLE) & WS_VISIBLE) != 0;
+    if (bare) { if (vis) { SetProp(list, MARK, new IntPtr(1)); ShowWindowAsync(list, SW_HIDE); } return; }
+    if (GetProp(list, MARK) == IntPtr.Zero) return; // no los escondió Nimbo: no se tocan
+    RemoveProp(list, MARK);
+    if (!vis && !HiddenInWindows()) ShowWindowAsync(list, SW_SHOWNA);
+  }
+  /** Irse: antes, los iconos de Windows vuelven. */
+  static void Leave() { lock (gate) { bare = false; try { Icons(); } catch { } } Environment.Exit(0); }
+
   static void Main(string[] args) {
     uint.TryParse(args.Length > 0 ? args[0] : "", out parent);
+    AppDomain.CurrentDomain.UnhandledException += (s, e) => { bare = false; try { Icons(); } catch { } }; // pase lo que pase, no quedan escondidos
     var reader = new Thread(() => {
       string line;
       var input = new System.IO.StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
@@ -103,10 +154,10 @@ static class Escritorio {
         var h = new IntPtr(v);
         uint pid = 0;
         if (v != 0) { GetWindowThreadProcessId(h, out pid); if (!IsWindow(h) || pid != parent) continue; } // solo ventanas de Nimbo
-        lock (gate) { desk = h; keepUp = p.Length > 2 && p[2] == "1"; fresh = true; try { Tick(); } catch { } }
+        lock (gate) { desk = h; keepUp = p.Length > 2 && p[2] == "1"; bare = v != 0 && p.Length > 3 && p[3] == "1"; fresh = true; try { Tick(); } catch { } try { Icons(); } catch { } }
         try { output.Write(ok, 0, ok.Length); output.Flush(); } catch { }
       }
-      Environment.Exit(0); // Nimbo cerró la entrada
+      Leave(); // Nimbo cerró la entrada
     }) { IsBackground = true };
     reader.Start();
     // Recorrer todas las ventanas 4 veces por segundo costaba 0,5 % de un núcleo (medido). El orden solo se revisa cuando puede haber
@@ -117,11 +168,12 @@ static class Escritorio {
     IntPtr lastFg = IntPtr.Zero, lastBelow = IntPtr.Zero, lastAbove = IntPtr.Zero;
     int burst = 0;
     for (int n = 0; ; n++) {
-      if (parent != 0 && n % 8 == 0) { try { Process.GetProcessById((int)parent); } catch { Environment.Exit(0); } }
+      if (parent != 0 && n % 8 == 0) { try { Process.GetProcessById((int)parent); } catch { Leave(); } }
       IntPtr d = desk, fg = GetForegroundWindow();
       IntPtr below = d == IntPtr.Zero ? IntPtr.Zero : GetWindow(d, 2), above = d == IntPtr.Zero ? IntPtr.Zero : GetWindow(d, 3);
       if (fg != lastFg || below != lastBelow || above != lastAbove) { lastFg = fg; lastBelow = below; lastAbove = above; burst = 4; }
-      if (burst > 0 || lifted || n % 8 == 0) { if (burst > 0) burst--; lock (gate) { try { Tick(); } catch { } } }
+      // (y de paso, despejado: si el Explorador se reinició o volvió a mostrar sus iconos, se esconden otra vez)
+      if (burst > 0 || lifted || n % 8 == 0) { if (burst > 0) burst--; lock (gate) { try { Tick(); } catch { } if (bare) { try { Icons(); } catch { } } } }
       Thread.Sleep(250);
     }
   }

@@ -2055,6 +2055,8 @@ function menuTemplate() {
       submenu: [
         { label: t("Mostrarlos"), type: "checkbox", checked: desk.on(), click: (item) => desk.toggle(item.checked) },
         { label: t("Organizarlos…"), click: () => desk.organize() },
+        // Sin los iconos de Windows solo se ve lo de tus carpetas. Vuelven al desmarcarlo, al apagar los widgets o al cerrar Nimbo.
+        { label: t("Despejar el escritorio (esconder los iconos de Windows)"), type: "checkbox", checked: desk.bare(), enabled: desk.on(), click: (item) => desk.setBare(item.checked) },
       ],
     },
     {

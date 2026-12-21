@@ -112,6 +112,22 @@ static class Ventanas {
     SHAppBarMessage(ABM_SETPOS, ref d);
   }
   static int barState = -1;
+  // Mostrar el escritorio (lo mismo que el botón de la esquina de la barra de Windows y que Win+D): minimiza todo, y otra vez lo
+  // devuelve. Se le pide al propio Windows (Shell.Application) en vez de simular Win+D: así no depende de qué teclas tengas
+  // oprimidas ni de qué programa esté al frente. En un hilo aparte, como lo pide ese objeto.
+  static void ToggleDesktop() {
+    var th = new Thread(() => {
+      try {
+        Type t = Type.GetTypeFromProgID("Shell.Application");
+        object shell = Activator.CreateInstance(t);
+        try { t.InvokeMember("ToggleDesktop", System.Reflection.BindingFlags.InvokeMethod, null, shell, null); }
+        finally { Marshal.ReleaseComObject(shell); }
+      } catch { }
+    });
+    th.SetApartmentState(ApartmentState.STA);
+    th.IsBackground = true;
+    th.Start();
+  }
   static void Key(byte vk, bool win) {
     if (win) keybd_event(0x5B, 0, 0, UIntPtr.Zero);
     keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero);
@@ -351,6 +367,7 @@ static class Ventanas {
             case "peek": peekUntil = DateTime.UtcNow.AddSeconds(5); break;
             case "vk": { long k = h.ToInt64(); if (k >= 173 && k <= 175) Key((byte)k, false); } break;
             case "win": { long k = h.ToInt64(); if (k == 65 || k == 78) Key((byte)k, true); } break;
+            case "desktop": ToggleDesktop(); break;
             // Vigila el botón izquierdo del mouse hasta que lo suelten (mientras arrastran a Nimbo): lo avisa una sola vez.
             case "watchlb": if (!watching) { watching = true; new Thread(() => { Thread.Sleep(150); while ((GetAsyncKeyState(0x01) & 0x8000) != 0 && !quitting) Thread.Sleep(15); watching = false; Say("{\"lb\":0}"); }) { IsBackground = true }.Start(); } break;
             // Con una pastilla de Nimbo abierta en su barra: avisa UNA vez el próximo clic (cualquier botón) o Escape, para cerrarla al tocar

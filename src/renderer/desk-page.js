@@ -100,6 +100,7 @@
 
   // --- Las fichas ---
   let items = [], editing = false;
+  let bare = false; // «despejado»: los iconos de Windows escondidos (lo hace main; aquí solo se prende y se apaga)
   const tiles = new Map(); // id → { item, node, inner, less, more }
   const clamp = (v, max) => Math.max(EDGE, Math.min(Math.max(EDGE, max - EDGE), v));
   // Fuera de las fichas la ventana no recibe el mouse: main recorta la ventana a estos rectángulos
@@ -374,8 +375,13 @@
         drawDock();
       }));
     }
-    end.append(button("off", t("Apagar los widgets del escritorio"), "", () => api.off()), button("done", t("Listo"), "", () => api.edit(false)));
-    const help = t("Arrastra cada widget a su sitio. La rueda del mouse (o − +) le cambia el tamaño y ◐ le quita el fondo.") + " " + t("Una carpeta agrupa lo que tienes en el escritorio: con ✎ eliges qué lleva.");
+    // Despejar: sin los iconos de Windows solo se ve lo que pusiste en tus carpetas (lo demás sigue en su sitio, solo no se pinta)
+    const tidy = button("bare", bare ? t("Mostrar los iconos de Windows") : t("Esconder los iconos de Windows"),
+      t("Sin ellos solo se ve lo que pusiste en tus carpetas. No se borra ni se mueve nada: vuelven con este botón o al cerrar Nimbo."),
+      (e) => { if (e.detail <= 1) api.bare(!bare); }); // (el segundo clic de un doble clic no lo deshace)
+    end.append(tidy, button("off", t("Apagar los widgets del escritorio"), "", () => api.off()), button("done", t("Listo"), "", () => api.edit(false)));
+    const help = t("Arrastra cada widget a su sitio. La rueda del mouse (o − +) le cambia el tamaño y ◐ le quita el fondo.") + " " + t("Una carpeta agrupa lo que tienes en el escritorio: con ✎ eliges qué lleva.")
+      + (bare ? " " + t("Los iconos de Windows están escondidos: solo se ve lo de tus carpetas.") : "");
     dock.replaceChildren(el("h2", "", t("Organiza tu escritorio")), el("p", "", help), ...(more.children.length ? [more] : []), end);
   }
   let ready = false; // las fichas ya están puestas
@@ -395,6 +401,7 @@
 
   async function init() {
     const state = (await api.state().catch(() => null)) ?? { items: null, edit: false };
+    bare = state.bare === true;
     setEdit(state.edit === true);
     await W.refresh().catch(() => {}); // con el clima ya puesto las fichas miden lo que van a medir
     media = await api.media().catch(() => null);
@@ -422,7 +429,7 @@
     setTimeout(report, 500); // por si alguna ficha terminó de medirse después
   }
 
-  api.onState((s) => setEdit(s?.edit === true));
+  api.onState((s) => { bare = s?.bare === true; setEdit(s?.edit === true); });
   api.onNote((text) => W.setNote(text));
   api.onPomo((raw) => W.setPomo(raw));
   api.onData(() => W.refresh());
