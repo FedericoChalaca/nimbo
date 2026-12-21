@@ -1,6 +1,7 @@
 // Los widgets del escritorio: la página de la ventana que main/desk.js deja pegada al fondo. Cada ficha lleva una pieza de widgets.js
 // (las mismas de la tarjeta de la pastilla «Widgets») o una de las de aquí: reloj de agujas, música y «día y año».
 // Clic derecho en una ficha = organizar: se arrastran, cambian de tamaño (rueda del mouse o − +), se les quita el fondo o se quitan.
+// También hay carpetas: fichas que agrupan lo que tienes en el escritorio de Windows; chiquitas asoman sus primeros iconos y un clic las despliega.
 (() => {
   "use strict";
   const api = window.desk;
@@ -11,9 +12,14 @@
   const svg = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const [k, v] of Object.entries(attrs ?? {})) e.setAttribute(k, v); return e; };
   const button = (cls, text, title, fn) => { const b = el("button", cls, text); b.type = "button"; if (title) { b.title = title; b.setAttribute("aria-label", title); } b.onclick = fn; return b; };
   const box = (...kids) => { const b = el("section", "wg-box"); b.append(...kids); return b; };
-  const tilesBox = document.getElementById("tiles"), dock = document.getElementById("dock");
+  const tilesBox = document.getElementById("tiles"), dock = document.getElementById("dock"), picker = document.getElementById("picker");
   const ZOOM = [0.8, 1, 1.3, 1.7]; // los cuatro tamaños de una ficha
   const GRID = 8, EDGE = 8; // se acomodan de a 8 px y no se pegan al borde
+  // Carpetas: sus tamaños no son zoom. 0 y 1 = cerrada, asoma sus primeros iconos (2×2 o 3×3) y un clic la despliega;
+  // 2 y 3 = siempre abierta (4 o 5 columnas, iconos más grandes).
+  const FOLDER = /^folder-[a-z0-9]{1,12}$/, isFolder = (id) => FOLDER.test(String(id ?? ""));
+  const MAX_FOLDERS = 12, MAX_APPS = 60, PEEK = [4, 9], COLS = [4, 4, 4, 5];
+  const NAMES = [t("Juegos"), t("Trabajo"), t("Estudio"), t("Programas"), t("Herramientas"), t("Internet"), t("Música"), t("Diseño"), t("Código"), t("Otros")];
 
   // El temporizador de enfoque es de la isla (ella lo guarda y avisa cuando termina): aquí llega por main y lo que se toque vuelve a ella
   const W = createWidgets({ el, t, api, locale: LOCALE, desk: true, storage: { getItem: () => null, setItem() {} }, onPomo: (raw) => api.pomoSet(raw) });
@@ -115,10 +121,11 @@
   }
   function look(tile) {
     const { item, node, inner } = tile;
-    inner.style.setProperty("--z", ZOOM[item.size] ?? 1);
+    inner.style.setProperty("--z", tile.folder ? 1 : ZOOM[item.size] ?? 1);
     node.classList.toggle("clear", item.clear === true);
     tile.less.disabled = item.size <= 0;
     tile.more.disabled = item.size >= ZOOM.length - 1;
+    if (tile.folder) drawFolder(tile);
   }
   function resize(tile, step) {
     const next = Math.max(0, Math.min(ZOOM.length - 1, tile.item.size + step));
@@ -129,23 +136,38 @@
     changed();
   }
   function remove(tile) {
+    if (tile === opened) opened = null;
+    if (tile === picking) picking = null;
     sizes.unobserve(tile.node);
     tile.node.remove();
     tiles.delete(tile.item.id);
     items = items.filter((i) => i !== tile.item);
     changed();
-    drawDock();
+    drawDock(); drawPicker();
+  }
+  // Quitar una carpeta con cosas pide un segundo clic: lo suyo sigue en tu escritorio, pero volver a armarla es trabajo
+  function sure(tile) {
+    const since = Date.now() - (tile.asked ?? 0);
+    if (!tile.folder || !tile.item.apps.length || (since > 500 && since < 4000)) return true;
+    if (since <= 500) return false; // el segundo clic de un doble clic no confirma
+    tile.asked = Date.now();
+    tile.x.classList.add("sure");
+    tile.x.title = t("Otra vez para quitarla (lo que tiene sigue en tu escritorio)");
+    setTimeout(() => { tile.x.classList.remove("sure"); tile.x.title = t("Quitar"); }, 4000);
+    return false;
   }
   function add(item) {
-    const kind = KINDS[item.id], node = el("div", `dk-tile dk-${item.id}`), inner = el("div", "dk-in wg"), tools = el("div", "dk-tools");
-    const tile = { item, node, inner };
+    const folder = isFolder(item.id), kind = KINDS[item.id];
+    const node = el("div", folder ? "dk-tile dk-folder" : `dk-tile dk-${item.id}`), inner = el("div", "dk-in wg"), tools = el("div", "dk-tools");
+    const tile = { item, node, inner, folder };
     node.dataset.id = item.id;
     const tool = (cls, text, title, fn) => button(cls, text, title, (e) => { e.stopPropagation(); fn(); });
     tile.less = tool("", "−", t("Más pequeño"), () => resize(tile, -1));
     tile.more = tool("", "+", t("Más grande"), () => resize(tile, 1));
-    tools.append(tile.less, tile.more, tool("", "◐", t("Con fondo o sin fondo"), () => { item.clear = !item.clear; look(tile); changed(); }), tool("x", "✕", t("Quitar"), () => remove(tile)));
-    inner.style.setProperty("--w", kind.w + "px");
-    inner.append(kind.make());
+    tile.x = tool("x", "✕", t("Quitar"), () => { if (sure(tile)) remove(tile); });
+    tools.append(tile.less, tile.more, tool("", "◐", t("Con fondo o sin fondo"), () => { item.clear = !item.clear; look(tile); changed(); }),
+      ...(folder ? [tool("", "✎", t("Elegir qué va en esta carpeta"), () => pick(tile))] : []), tile.x);
+    if (folder) inner.append(folderBox(tile)); else { inner.style.setProperty("--w", kind.w + "px"); inner.append(kind.make()); }
     node.append(inner, tools);
     tilesBox.append(node);
     tiles.set(item.id, tile);
@@ -167,14 +189,180 @@
       node.addEventListener("pointercancel", drop);
     });
     node.addEventListener("wheel", (e) => { if (!editing) return; e.preventDefault(); resize(tile, e.deltaY < 0 ? 1 : -1); }, { passive: false });
+    if (folder) {
+      // Sin organizar: un clic despliega la que está cerrada (otro la recoge), y al salir de ella con el mouse se recoge sola
+      // (el segundo clic de un doble clic —la costumbre del escritorio— no cuenta: ni la recoge ni abre lo que quedó bajo el cursor)
+      node.addEventListener("click", (e) => {
+        if (editing || e.detail > 1 || Date.now() < (tile.quiet ?? 0)) return;
+        if (!item.apps.length) { wanted = item.id; return api.edit(true); } // vacía: a llenarla
+        if (item.size >= 2) return;
+        if (tile === opened) collapse(); else expand(tile);
+      });
+      node.addEventListener("pointerleave", () => { if (tile === opened) { clearTimeout(closing); closing = setTimeout(collapse, 700); } });
+      node.addEventListener("pointerenter", () => { if (tile === opened) clearTimeout(closing); });
+    }
     return tile;
+  }
+
+  // --- Carpetas: lo que tienes en el escritorio de Windows, agrupado. Nada se mueve ni se borra: la carpeta solo guarda qué lleva ---
+  let desktop = new Map(), desktopKey = "", loaded = false; // ruta → { path, name, icon }: lo que hay en tu escritorio ahora
+  const base = (p) => p.slice(Math.max(p.lastIndexOf("\\"), p.lastIndexOf("/")) + 1); // el nombre del archivo de una ruta
+  let opened = null, closing = 0; // la carpeta desplegada con un clic (una a la vez) y el reloj que la recoge
+  let picking = null, wanted = null; // la carpeta que se está llenando (organizando) · la que pidió llenarse antes de entrar a organizar
+  let lastOpen = { path: "", at: 0 };
+  const hasFolders = () => items.some((i) => isFolder(i.id));
+  const folderName = (item) => item.name || t("Carpeta");
+  const isOpen = (tile) => tile.item.size >= 2 || tile === opened;
+  const icon = (f) => (f.icon ? Object.assign(el("img"), { src: f.icon, alt: "", draggable: false }) : el("i", "fd-noicon", ([...f.name.trim()][0] ?? "?").toUpperCase()));
+  function folderBox(tile) {
+    const b = el("section", "wg-box fd-box");
+    tile.grid = el("div", "fd-grid");
+    tile.label = el("b", "fd-name");
+    b.append(tile.grid, tile.label);
+    return b;
+  }
+  function drawFolder(tile) {
+    const { item, node, grid } = tile, open = isOpen(tile);
+    // Lo que ya no está en el escritorio no se pinta. Antes de saber qué hay (recién prendido), sale lo guardado con su inicial.
+    const apps = item.apps.map((p) => desktop.get(p) ?? (loaded ? null : { path: p, name: base(p).replace(/\.(lnk|url|exe|appref-ms)$/i, ""), icon: "" })).filter(Boolean);
+    node.dataset.size = item.size;
+    node.classList.toggle("fd-open", open);
+    node.classList.toggle("fd-pop", tile === opened);
+    tile.label.textContent = folderName(item);
+    grid.style.setProperty("--cols", Math.max(2, Math.min(COLS[item.size] ?? 4, apps.length)));
+    if (!apps.length) return grid.replaceChildren(el("p", "fd-empty", editing ? t("Vacía: con ✎ eliges qué va aquí") : t("Vacía")));
+    grid.replaceChildren(...(open ? apps.map((f) => {
+      const b = button("fd-app", "", f.name, (e) => { e.stopPropagation(); if (e.detail <= 1) launch(tile, f.path, b); });
+      b.append(icon(f), el("span", "", f.name));
+      return b;
+    }) : apps.slice(0, PEEK[item.size] ?? 4).map(icon)));
+  }
+  function expand(tile) {
+    collapse();
+    opened = tile;
+    drawFolder(tile);
+    place(tile, tile.item.x, tile.item.y, false); // desplegada es más grande: que quepa en la pantalla (su sitio guardado no cambia)
+    report();
+    loadDesktop(); // por si pusiste o quitaste algo del escritorio
+  }
+  function collapse() {
+    clearTimeout(closing);
+    const tile = opened;
+    if (!tile) return;
+    opened = null;
+    drawFolder(tile);
+    place(tile, tile.item.x, tile.item.y, false);
+    report();
+  }
+  function launch(tile, file, b) {
+    const now = Date.now();
+    if (editing || (file === lastOpen.path && now - lastOpen.at < 1500)) return; // el doble clic de costumbre no lo abre dos veces
+    lastOpen = { path: file, at: now };
+    api.open(file);
+    if (tile === opened) { tile.quiet = now + 600; collapse(); } // (ni ese segundo clic la vuelve a desplegar)
+    else { b.classList.add("go"); setTimeout(() => b.classList.remove("go"), 700); } // la que queda abierta: que se note que sí lo tomó
+  }
+  async function loadDesktop() {
+    const res = await api.desktop().catch(() => null);
+    if (!Array.isArray(res?.list)) return;
+    const list = res.list.filter((f) => typeof f?.path === "string").map((f) => ({ path: f.path, name: String(f.name ?? ""), icon: String(f.icon ?? "") }));
+    const key = JSON.stringify(list.map((f) => [f.path, f.name, f.icon.length]));
+    if (key === desktopKey) return;
+    desktopKey = key;
+    loaded = true;
+    desktop = new Map(list.map((f) => [f.path, f]));
+    // Lo que ya no está en tu escritorio sale de sus carpetas; solo si se pudo leer entero (un disco que no respondió no borra nada).
+    // Si lo que cambió fue la carpeta del escritorio (OneDrive la muda al activar su copia), lo mismo se reconoce por su nombre.
+    if (res.whole === true && desktop.size) {
+      const byName = new Map(list.map((f) => [base(f.path).toLowerCase(), f.path]));
+      let moved = false;
+      for (const item of items) {
+        if (!isFolder(item.id)) continue;
+        const next = [...new Set(item.apps.map((p) => (desktop.has(p) ? p : byName.get(base(p).toLowerCase()))).filter(Boolean))];
+        if (next.join("\n") !== item.apps.join("\n")) { item.apps = next; moved = true; }
+      }
+      if (moved) api.save(items);
+    }
+    for (const tile of tiles.values()) if (tile.folder) drawFolder(tile);
+    drawPicker();
+    report();
+  }
+  function addFolder() {
+    const n = items.filter((i) => isFolder(i.id)).length;
+    if (n >= MAX_FOLDERS) return;
+    let id;
+    do id = "folder-" + Math.floor(Math.random() * 36 ** 8).toString(36); while (tiles.has(id));
+    // Nace a la izquierda de la lista con la que se llena (760 px, en el centro), para que se vea cómo queda mientras eliges
+    const beside = Math.round(innerWidth / 2 - Math.min(760, innerWidth * 0.92) / 2) - 136;
+    const item = { id, x: Math.max(EDGE, beside - 24 * (n % 4)), y: Math.round(innerHeight / 2 - 190) + 24 * (n % 4), size: 1, clear: false, name: t("Carpeta {0}", n + 1), apps: [] };
+    items.push(item);
+    const tile = add(item);
+    changed();
+    pick(tile); // de una vez a elegir qué lleva
+  }
+  // Organizando: elegir qué va en una carpeta. Sale todo lo de tu escritorio; se marca o se desmarca (algo puede ir en varias)
+  function pick(tile) {
+    picking = tile ?? null;
+    if (picking) loadDesktop();
+    drawDock(); drawPicker();
+  }
+  function drawPicker() {
+    picker.classList.toggle("hidden", !picking);
+    if (!picking) return picker.replaceChildren();
+    const tile = picking, { item } = tile, others = new Map(); // ruta → otra carpeta que ya la tiene
+    for (const i of items) if (isFolder(i.id) && i !== item) for (const p of i.apps) others.set(p, folderName(i));
+    const title = el("h2"), names = el("div", "row"), grid = el("div", "pk-grid"), count = el("span"), foot = el("div", "foot");
+    const head = () => {
+      title.textContent = t("¿Qué va en «{0}»?", folderName(item));
+      for (const c of names.querySelectorAll(".chip:not(.other)")) c.classList.toggle("on", c.textContent === item.name);
+      const n = item.apps.filter((p) => desktop.has(p)).length;
+      count.textContent = n === 1 ? t("1 elegido") : t("{0} elegidos", n);
+    };
+    // ponytail: si llegan iconos mientras eliges, la lista se vuelve a pintar entera (conserva dónde ibas); un clic justo en ese
+    // instante se pierde. Si molesta: cambiar solo las imágenes.
+    for (const n of NAMES) names.append(button("chip", n, "", () => { item.name = n; drawFolder(tile); changed(); head(); }));
+    names.append(button("chip other", t("Escribir otro nombre…"), t("Se escribe en la tarjeta Widgets de Nimbo"), () => api.openCard(item.id)));
+    for (const f of desktop.values()) {
+      const mark = (on) => { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); };
+      const b = button("pk-app", "", f.name, () => {
+        const at = item.apps.indexOf(f.path);
+        if (at >= 0) item.apps.splice(at, 1); else if (item.apps.length < MAX_APPS) item.apps.push(f.path); else return;
+        mark(at < 0);
+        drawFolder(tile); changed(); head();
+      });
+      b.append(icon(f), el("span", "", f.name));
+      if (others.has(f.path)) b.append(el("small", "", t("en {0}", others.get(f.path))));
+      mark(item.apps.includes(f.path));
+      grid.append(b);
+    }
+    if (!desktop.size) grid.append(el("p", "pk-none", t("No encontré nada en tu escritorio.")));
+    foot.append(count, button("done", t("Listo"), "", () => pick(null)));
+    head();
+    const y = picker.querySelector(".pk-grid")?.scrollTop ?? 0; // repintar (cambió el escritorio) no devuelve la lista arriba
+    picker.replaceChildren(title, names, grid, foot);
+    grid.scrollTop = y;
+  }
+  // Le cambiaste el nombre a una carpeta en la isla (allá sí se escribe). main ya lo guardó; se le repite con todo lo demás de aquí
+  // para que no le quede una copia vieja si justo se cruzó con otro cambio.
+  let renamed = []; // los que llegaron mientras esto cargaba
+  function applyNames(list) {
+    let hit = false;
+    for (const n of Array.isArray(list) ? list : []) {
+      const tile = tiles.get(n?.id);
+      if (!tile?.folder || typeof n.name !== "string") continue;
+      tile.item.name = n.name.slice(0, 40);
+      drawFolder(tile);
+      hit = true;
+    }
+    if (hit) { api.save(items); drawPicker(); }
   }
 
   // --- Organizar: la franja de abajo con lo que falta por poner ---
   function drawDock() {
-    dock.classList.toggle("hidden", !editing);
+    dock.classList.toggle("hidden", !editing || !!picking);
     if (!editing) return dock.replaceChildren();
     const more = el("div", "row"), end = el("div", "row");
+    if (items.filter((i) => isFolder(i.id)).length < MAX_FOLDERS) more.append(button("add folder", t("Carpeta"), t("Una carpeta para agrupar lo que tienes en el escritorio"), addFolder));
     for (const [id, kind] of Object.entries(KINDS)) {
       if (tiles.has(id)) continue;
       more.append(button("add", kind.name, t("Poner este widget en el escritorio"), () => {
@@ -187,14 +375,21 @@
       }));
     }
     end.append(button("off", t("Apagar los widgets del escritorio"), "", () => api.off()), button("done", t("Listo"), "", () => api.edit(false)));
-    dock.replaceChildren(el("h2", "", t("Organiza tu escritorio")), el("p", "", t("Arrastra cada widget a su sitio. La rueda del mouse (o − +) le cambia el tamaño y ◐ le quita el fondo.")), ...(more.children.length ? [more] : []), end);
+    const help = t("Arrastra cada widget a su sitio. La rueda del mouse (o − +) le cambia el tamaño y ◐ le quita el fondo.") + " " + t("Una carpeta agrupa lo que tienes en el escritorio: con ✎ eliges qué lleva.");
+    dock.replaceChildren(el("h2", "", t("Organiza tu escritorio")), el("p", "", help), ...(more.children.length ? [more] : []), end);
   }
   let ready = false; // las fichas ya están puestas
   function setEdit(on) {
     editing = on === true;
     document.body.classList.toggle("edit", editing); // el velo, de una vez: main ya le dio toda la pantalla a esta ventana
     if (!ready) return; // cargando: la franja y las fichas salen al terminar, con lo último que haya dicho main
-    drawDock();
+    collapse();
+    if (!editing) picking = null;
+    else if (tiles.has(wanted)) picking = tiles.get(wanted); // se tocó una carpeta vacía: de una vez a llenarla
+    wanted = null;
+    if (editing && hasFolders()) loadDesktop();
+    for (const tile of tiles.values()) if (tile.folder) drawFolder(tile);
+    drawDock(); drawPicker();
     report();
   }
 
@@ -205,8 +400,11 @@
     media = await api.media().catch(() => null);
     W.setPomo(await api.pomo().catch(() => null));
     if (Array.isArray(state.items)) {
-      items = state.items.filter((i) => KINDS[i?.id]);
-      for (const item of items) add(item);
+      items = state.items.filter((i) => KINDS[i?.id] || isFolder(i?.id));
+      for (const item of items) {
+        if (isFolder(item.id)) { item.name = String(item.name ?? ""); item.apps = Array.isArray(item.apps) ? item.apps.filter((p) => typeof p === "string") : []; }
+        add(item);
+      }
       W.render(); drawMine();
     } else {
       // La primera vez: una columna a la derecha (a la izquierda suelen estar tus iconos)
@@ -219,6 +417,8 @@
     }
     ready = true;
     setEdit(editing); // no `state.edit`: mientras cargaba pudo llegar «organizar» (o «listo»), y main se queda con lo último
+    applyNames(renamed); renamed = [];
+    if (!editing && hasFolders()) loadDesktop(); // los iconos de las carpetas (organizando ya los pidió setEdit)
     setTimeout(report, 500); // por si alguna ficha terminó de medirse después
   }
 
@@ -227,14 +427,20 @@
   api.onPomo((raw) => W.setPomo(raw));
   api.onData(() => W.refresh());
   api.onMedia((m) => { media = m; drawMusic(); });
+  api.onNames((list) => { if (ready) applyNames(list); else renamed.push(...(Array.isArray(list) ? list : [])); });
+  api.onDesktop(() => { if (ready) loadDesktop(); });
+  // En la lista, el segundo clic de un doble clic no cuenta: no desmarca lo que acabas de marcar ni toca lo que apareció bajo el cursor
+  picker.addEventListener("click", (e) => { if (e.detail > 1) { e.stopPropagation(); e.preventDefault(); } }, true);
   addEventListener("resize", () => { for (const tile of tiles.values()) place(tile, tile.item.x, tile.item.y, false); report(); });
   // Clic derecho en una ficha: organizar. Organizando, clic derecho o clic en el fondo: listo.
   addEventListener("contextmenu", (e) => { e.preventDefault(); if (editing || e.target.closest(".dk-tile")) api.edit(!editing); });
   // (sin organizar, un clic fuera de las fichas no debería llegar: la ventana está recortada a ellas. Si llega, main cree que se está
   // organizando y esta página no: se le dice que no, y la ventana vuelve a dejar pasar los clics)
-  addEventListener("pointerdown", (e) => { if (e.button === 0 && !e.target.closest(".dk-tile, #dock")) api.edit(false); });
-  // Tapada por tus programas la página queda en pausa (widgets.js apaga su reloj): al volver a verse, se pone al día
-  document.addEventListener("visibilitychange", () => { if (document.hidden) return; W.render(); drawMine(); report(); });
+  // Eligiendo qué va en una carpeta, el clic en el fondo solo cierra esa lista.
+  addEventListener("pointerdown", (e) => { if (e.button !== 0 || e.target.closest(".dk-tile, #dock, #picker")) return; if (picking) pick(null); else api.edit(false); });
+  // Tapada por tus programas la página queda en pausa (widgets.js apaga su reloj): al volver a verse, se pone al día.
+  // Y una carpeta desplegada se recoge cuando deja de verse (abriste algo desde ella y ya la tapa).
+  document.addEventListener("visibilitychange", () => { if (document.hidden) return collapse(); W.render(); drawMine(); report(); });
   setInterval(() => { if (document.hidden) return; const now = new Date(); drawAnalog(now); if (now.getSeconds() === 0) drawDay(now); }, 1000);
   setInterval(() => { if (!document.hidden) W.refresh(); }, 30 * 60_000);
   init();

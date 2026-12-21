@@ -248,8 +248,36 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
     noteLoaded = true;
   }
 
+  // --- Carpetas del escritorio (Windows): aquí se les escribe el nombre, porque la ventana del escritorio no toma el teclado ---
+  const foldersBox = box("wg-folders hidden");
+  const folderRows = new Map(); // id → { input, busy() }
+  async function drawFolders() {
+    if (desk || !api.deskFolders) return;
+    const res = await api.deskFolders().catch(() => null), list = Array.isArray(res?.list) ? res.list : [];
+    foldersBox.classList.toggle("hidden", !list.length);
+    if (list.map((f) => f.id).join() !== [...folderRows.keys()].join()) {
+      folderRows.clear();
+      foldersBox.replaceChildren(el("h3", "", t("Carpetas del escritorio")), ...list.map((f) => {
+        const input = Object.assign(el("input"), { type: "text", maxLength: 40, value: f.name, placeholder: t("Nombre de la carpeta"), spellcheck: false, autocomplete: "off" });
+        input.setAttribute("aria-label", t("Nombre de la carpeta"));
+        let timer = 0;
+        const send = () => { clearTimeout(timer); timer = 0; api.deskFolderName(f.id, input.value); };
+        input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(send, 400); });
+        input.addEventListener("blur", () => { if (timer) send(); });
+        folderRows.set(f.id, { input, busy: () => timer !== 0 });
+        return input;
+      }));
+    } else {
+      // Mismas carpetas: solo se pone al día el nombre que cambió en otra parte (nunca el que estás escribiendo)
+      for (const f of list) { const row = folderRows.get(f.id); if (row.input !== document.activeElement && !row.busy() && row.input.value !== f.name) row.input.value = f.name; }
+    }
+    // «Escribir otro nombre…» en el escritorio: se lleva a esa carpeta y se resalta (el teclado lo toma cuando la toques)
+    const go = folderRows.get(res?.focus)?.input;
+    if (go) { go.scrollIntoView({ block: "center" }); go.classList.remove("flash"); void go.offsetWidth; go.classList.add("flash"); }
+  }
+
   const lay = el("div", "wg-lay");
-  lay.append(clockBox, weatherBox, sysBox, pomoBox, noteBox);
+  lay.append(clockBox, weatherBox, sysBox, pomoBox, noteBox, foldersBox);
   root.append(lay, el("div", "wg-more")); // .wg-more: la sombra de «hay más abajo» cuando la tarjeta no cabe
 
   // Un solo reloj de 1 s, vivo solo mientras la tarjeta se ve o hay un temporizador corriendo
@@ -262,6 +290,7 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
     if (vis) {
       drawClock();
       if (++ticks % (desk ? 5 : 2) === 0 && !sysBusy && sysBox.isConnected) { sysBusy = true; api.widgetsSys().then((s) => { if (s) { data.sys = s; drawSys(); } }).catch(() => {}).finally(() => { sysBusy = false; }); }
+      if (ticks % 2 === 0) drawFolders(); // con la tarjeta abierta: una carpeta nueva, o la que pidió nombre desde el escritorio
     }
     if (!vis && !pomo.endsAt) { clearInterval(timer); timer = 0; }
   }
@@ -294,6 +323,7 @@ function createWidgets({ el, t, api, locale, eventDays = () => new Set(), onBadg
     render() {
       drawClock(); drawWeather(); drawSys(); drawPomo();
       if (!noteLoaded) api.note().then(loadNote, () => loadNote(null));
+      drawFolders();
       refresh();
       ensureTick();
       return root;

@@ -54,6 +54,37 @@ button:active { transform: scale(.95); }
 .dk-day .wg-box { display: flex; flex-direction: column; gap: 9px; }
 .dk-day .wg-note { margin: 0; }
 
+/* --- Carpetas: lo que tienes en el escritorio de Windows, agrupado (desk-page.js) --- */
+/* (.wg mide su ancho hacia afuera —container: inline-size—; una carpeta mide lo que midan sus iconos, así que aquí no) */
+.dk-folder .dk-in { container-type: normal; width: max-content; }
+.dk-tile .fd-box { display: flex; flex-direction: column; gap: 7px; padding: 11px; border-radius: 20px; cursor: pointer; }
+.fd-grid { display: grid; gap: 7px; justify-content: center; }
+.fd-grid img, .fd-noicon { display: block; width: var(--i, 26px); height: var(--i, 26px); object-fit: contain; }
+.fd-noicon { display: grid; place-items: center; border-radius: 28%; background: rgba(255, 255, 255, .14); color: #fff; font: normal 600 calc(var(--i, 26px) * .5) "Segoe UI", sans-serif; }
+/* El nombre no ensancha la ficha: se corta con «…» al ancho de sus iconos */
+.fd-name { display: block; width: 0; min-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 11.5px; font-weight: 600; color: #eef1f5; }
+.fd-empty { grid-area: 1 / 1 / -1 / -1; align-self: center; margin: 0; text-align: center; color: #9aa0a9; font-size: 10.5px; line-height: 1.3; }
+/* Cerrada (tamaños 0 y 1): asoma sus primeros iconos, 2×2 o 3×3 */
+.dk-folder[data-size="0"]:not(.fd-open) .fd-grid { --i: 26px; grid-template: repeat(2, 26px) / repeat(2, 26px); }
+.dk-folder[data-size="1"]:not(.fd-open) .fd-grid { --i: 28px; grid-template: repeat(3, 28px) / repeat(3, 28px); }
+/* Abierta (tamaños 2 y 3, o desplegada con un clic): todo lo que lleva, con su nombre */
+.dk-folder.fd-open .fd-box { cursor: default; }
+.fd-open .fd-grid { --i: 40px; --cell: 80px; grid-template-columns: repeat(var(--cols, 4), var(--cell)); gap: 2px; max-height: min(62vh, 430px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .25) transparent; }
+.dk-folder[data-size="3"] .fd-grid { --i: 48px; --cell: 92px; }
+.fd-open .fd-name { order: -1; padding: 0 5px; text-align: left; font-size: 13px; }
+.fd-open .fd-empty { padding: 14px 6px; font-size: 11.5px; }
+.fd-app { display: flex; flex-direction: column; align-items: center; gap: 5px; box-sizing: border-box; width: var(--cell); padding: 8px 4px 7px; border-radius: 12px; background: none; color: #eef1f5; }
+.fd-app:hover { background: rgba(255, 255, 255, .13); }
+.fd-app.go :is(img, .fd-noicon) { animation: fd-go .5s ease; }
+@keyframes fd-go { 35% { transform: scale(.78); } 70% { transform: scale(1.1); } }
+.fd-app span, .pk-app span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 100%; font-size: 11px; line-height: 1.25; text-align: center; overflow-wrap: anywhere; }
+/* Desplegada con un clic: encima de las otras fichas y siempre con fondo (aunque la carpeta no lo tenga), para que se lea */
+.dk-folder.fd-pop { z-index: 3; }
+.dk-folder.fd-pop .fd-box, .dk-folder.clear.fd-pop .fd-box { background: #121318; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16); text-shadow: none; transform-origin: 34px 34px; animation: fd-pop .16s ease-out; }
+@keyframes fd-pop { from { transform: scale(.82); opacity: .4; } }
+.dk-folder.clear:not(.fd-pop) :is(img, .fd-noicon) { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .6)); }
+.dk-folder.clear:not(.fd-pop) .fd-app:hover { background: rgba(0, 0, 0, .35); }
+
 /* --- Organizar: la ventana sube encima de todo, se oscurece y las fichas se arrastran --- */
 body.edit { background: rgba(6, 8, 12, .5) radial-gradient(rgba(255, 255, 255, .09) 1px, transparent 1.5px) 0 0 / 24px 24px; }
 body.edit .dk-in { pointer-events: none; }
@@ -67,15 +98,32 @@ body.edit .dk-tile:is(:hover, .drag) .dk-tools { display: flex; }
 .dk-tools button { width: 26px; height: 24px; padding: 0; font-size: 13px; line-height: 1; background: none; }
 .dk-tools button:hover { background: rgba(255, 255, 255, .14); }
 .dk-tools button:disabled { opacity: .3; cursor: default; }
-.dk-tools button.x:hover { background: #e5484d; }
+.dk-tools button.x:hover, .dk-tools button.x.sure { background: #e5484d; }
 #dock { position: fixed; left: 50%; bottom: 22px; translate: -50% 0; display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: min(880px, 92vw); padding: 14px 18px; border-radius: 20px;
   background: rgba(17, 18, 23, .96); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 18px 50px rgba(0, 0, 0, .5); color: #eceef2; font-size: 12.5px; }
 #dock h2 { margin: 0; font-size: 14px; font-weight: 600; }
 #dock p { margin: -6px 0 0; color: #9aa0a9; font-size: 11.5px; text-align: center; }
 #dock .row { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 #dock .add::before { content: "+ "; color: #7dd3fc; font-weight: 700; }
-#dock .done { background: #7dd3fc; color: #06131d; font-weight: 600; padding: 7px 22px; }
-#dock .done:hover { background: #a5e3ff; }
+#dock .add.folder { box-shadow: inset 0 0 0 1px rgba(125, 211, 252, .45); }
+#dock .done, #picker .done { background: #7dd3fc; color: #06131d; font-weight: 600; padding: 7px 22px; }
+#dock .done:hover, #picker .done:hover { background: #a5e3ff; }
 #dock .off { background: none; color: #9aa0a9; }
 #dock .off:hover { background: rgba(229, 72, 77, .18); color: #ffb3b5; }
-@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+/* Elegir qué va en una carpeta: todo lo de tu escritorio, se marca o se desmarca */
+#picker { position: fixed; left: 50%; top: 50%; translate: -50% -50%; z-index: 8; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; width: min(760px, 92vw); max-height: 86vh; padding: 16px 18px;
+  border-radius: 20px; background: #121318; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 18px 50px rgba(0, 0, 0, .5); color: #eceef2; font-size: 12.5px; }
+#picker h2 { margin: 0; font-size: 15px; font-weight: 600; }
+#picker .row { display: flex; flex-wrap: wrap; gap: 6px; }
+#picker .chip { padding: 4px 11px; font-size: 11.5px; }
+#picker .chip.on { background: #7dd3fc; color: #06131d; font-weight: 600; }
+#picker .chip.other { background: none; color: #9fd9f7; text-decoration: underline; text-underline-offset: 3px; }
+.pk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); align-content: start; gap: 6px; min-height: 96px; padding: 2px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .25) transparent; }
+.pk-app { position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 11px 6px 8px; border-radius: 12px; background: rgba(255, 255, 255, .045); color: #eef1f5; }
+.pk-app :is(img, .fd-noicon) { --i: 36px; width: 36px; height: 36px; }
+.pk-app small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8f959e; font-size: 10px; }
+.pk-app.on { background: rgba(125, 211, 252, .17); box-shadow: inset 0 0 0 1.5px #7dd3fc; }
+.pk-app.on::after { content: "✓"; position: absolute; right: 7px; top: 4px; color: #7dd3fc; font-weight: 700; font-size: 12px; }
+.pk-none { grid-column: 1 / -1; margin: 18px 0; text-align: center; color: #9aa0a9; }
+#picker .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #9aa0a9; }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } .dk-folder.fd-pop .fd-box, .fd-app.go :is(img, .fd-noicon) { animation: none; } }

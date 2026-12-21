@@ -1039,8 +1039,13 @@ const desk = createDesk({
   },
   openCard: () => { if (win && !win.isDestroyed()) win.webContents.send("open-pill", "widgets"); },
   log: (line) => barraLog(line),
+  // Las carpetas del escritorio agrupan lo que ya tienes en él (tu escritorio y el de todos los usuarios) y lo abren como un doble clic
+  desktopDirs: () => [app.getPath("desktop"), path.join(process.env.PUBLIC || "C:\\Users\\Public", "Desktop")],
+  openPath: (file) => shell.openPath(file),
 });
 ipcMain.on("desk-organize", (e) => { if (fromIsland(e)) desk.organize(); });
+ipcMain.handle("desk-folders", (e) => (fromIsland(e) ? desk.folders() : { list: [], focus: null }));
+ipcMain.on("desk-folder-name", (e, id, name) => { if (fromIsland(e)) desk.rename(String(id), name); });
 // Preparar el PC para jugar (gameprep.js, solo Windows): la tarjeta lista lo abierto con su memoria y cierra lo que marques.
 // Lo que marcas o desmarcas queda en prefs.gamePrep. Nada se cierra solo: siempre es el botón de la tarjeta.
 const gamePrep = createGamePrep({

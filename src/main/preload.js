@@ -116,6 +116,8 @@ contextBridge.exposeInMainWorld("nimbo", {
   note: () => ipcRenderer.invoke("note"),
   noteSet: (text) => ipcRenderer.send("note-set", String(text ?? "")),
   deskOrganize: () => ipcRenderer.send("desk-organize"), // poner y organizar los widgets en el escritorio (Windows)
+  deskFolders: () => ipcRenderer.invoke("desk-folders"), // { list: [{ id, name }], focus }: las carpetas del escritorio (aquí se les escribe el nombre)
+  deskFolderName: (id, name) => ipcRenderer.send("desk-folder-name", String(id), String(name ?? "")),
   // Preparar el PC para jugar (Windows): lo abierto con su memoria, recordar qué marcaste y cerrar lo marcado
   // prepList → { ram, rows: [{ key, name, icon, mem, kind, locked, on }], wsl } | null · prepClose → eso mismo más { freed, failed, wslDone,
   // results: [{ key, name, state: closed|open|hidden|denied|back }] }. `force` solo vale para lo que el cierre anterior dejó open/hidden.
