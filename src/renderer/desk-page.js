@@ -101,13 +101,22 @@
   // --- Las fichas ---
   let items = [], editing = false;
   let bare = false; // «despejado»: los iconos de Windows escondidos (lo hace main; aquí solo se prende y se apaga)
+  let wall = "", still = false; // el fondo animado: qué estilo hay puesto (shared/walls.js) y si va sin movimiento
+  function told(s) { // lo que dice main: iconos escondidos y fondo
+    bare = s?.bare === true; still = s?.still === true;
+    const w = wallOf(s?.wall), was = wall;
+    wall = w?.id ?? "";
+    document.body.classList.toggle("wall", !!w);
+    if (w) { document.body.style.setProperty("--wall-c", w.c); document.body.style.setProperty("--wall-tint", w.tint); }
+    if (wall !== was) report();
+  }
   const tiles = new Map(); // id → { item, node, inner, less, more }
   const clamp = (v, max) => Math.max(EDGE, Math.min(Math.max(EDGE, max - EDGE), v));
   // Fuera de las fichas la ventana no recibe el mouse: main recorta la ventana a estos rectángulos
   let reporting = 0;
   function report() {
     clearTimeout(reporting);
-    reporting = setTimeout(() => api.shape([...tiles.values()].map(({ node }) => { const r = node.getBoundingClientRect(); return { x: Math.floor(r.left) - 1, y: Math.floor(r.top) - 1, width: Math.ceil(r.width) + 2, height: Math.ceil(r.height) + 2 }; })), 30);
+    reporting = setTimeout(() => api.shape([...tiles.values()].map(({ node, item, folder }) => { const r = node.getBoundingClientRect(); return { x: Math.floor(r.left) - 1, y: Math.floor(r.top) - 1, width: Math.ceil(r.width) + 2, height: Math.ceil(r.height) + 2, glass: !item.clear && !!wall, r: folder ? 20 : 18 * (ZOOM[item.size] ?? 1) }; })), 30);
   }
   const sizes = new ResizeObserver(report);
   const changed = () => { api.save(items); report(); };
@@ -118,6 +127,7 @@
     if (keep) { item.x = px; item.y = py; }
     node.style.left = px + "px";
     node.style.top = py + "px";
+    node.classList.toggle("mid", Math.abs(px + node.offsetWidth / 2 - innerWidth / 2) < 24); // centrado en la pantalla: el reloj centra sus letras
     node.classList.toggle("low", py < 24); // arriba del todo, sus botones salen por debajo
   }
   function look(tile) {
@@ -376,13 +386,25 @@
       }));
     }
     // Despejar: sin los iconos de Windows solo se ve lo que pusiste en tus carpetas (lo demás sigue en su sitio, solo no se pinta)
+    const walls = el("div", "row walls");
+    for (const w of [{ id: "", name: "El de Windows", css: "rgba(255, 255, 255, .06)" }, ...WALLS]) {
+      const b = button("wall" + (w.id === wall ? " on" : ""), "", t(w.name), () => api.wall(w.id)), show = el("i", "", w.id ? "" : "🪟");
+      show.style.background = w.css;
+      b.setAttribute("aria-pressed", String(w.id === wall));
+      b.append(show, el("span", "", t(w.name)));
+      walls.append(b);
+    }
+    walls.title = t("Tu fondo de Windows no se cambia: el animado va encima mientras Nimbo está abierto.");
     const tidy = button("bare", bare ? t("Mostrar los iconos de Windows") : t("Esconder los iconos de Windows"),
       t("Sin ellos solo se ve lo que pusiste en tus carpetas. No se borra ni se mueve nada: vuelven con este botón o al cerrar Nimbo."),
       (e) => { if (e.detail <= 1) api.bare(!bare); }); // (el segundo clic de un doble clic no lo deshace)
-    end.append(tidy, button("off", t("Apagar los widgets del escritorio"), "", () => api.off()), button("done", t("Listo"), "", () => api.edit(false)));
+    // Con fondo animado los iconos siempre van escondidos (el fondo los taparía): ahí el botón no diría la verdad
+    if (wall) end.append(button("still", still ? t("Con movimiento") : t("Fondo quieto (sin movimiento)"), "", (e) => { if (e.detail <= 1) api.still(!still); })); else end.append(tidy);
+    end.append(button("off", t("Apagar los widgets del escritorio"), "", () => api.off()), button("done", t("Listo"), "", () => api.edit(false)));
     const help = t("Arrastra cada widget a su sitio. La rueda del mouse (o − +) le cambia el tamaño y ◐ le quita el fondo.") + " " + t("Una carpeta agrupa lo que tienes en el escritorio: con ✎ eliges qué lleva.")
       + (bare ? " " + t("Los iconos de Windows están escondidos: solo se ve lo de tus carpetas.") : "");
-    dock.replaceChildren(el("h2", "", t("Organiza tu escritorio")), el("p", "", help), ...(more.children.length ? [more] : []), end);
+    const up = dock.classList.contains("up"), move = button("move", up ? "▼" : "▲", up ? t("Bajar este panel") : t("Subir este panel (para alcanzar lo que tapa)"), () => { dock.classList.toggle("up"); drawDock(); });
+    dock.replaceChildren(move, el("h2", "", t("Organiza tu escritorio")), el("p", "", help), ...(more.children.length ? [more] : []), walls, end);
   }
   let ready = false; // las fichas ya están puestas
   function setEdit(on) {
@@ -401,7 +423,7 @@
 
   async function init() {
     const state = (await api.state().catch(() => null)) ?? { items: null, edit: false };
-    bare = state.bare === true;
+    told(state);
     setEdit(state.edit === true);
     await W.refresh().catch(() => {}); // con el clima ya puesto las fichas miden lo que van a medir
     media = await api.media().catch(() => null);
@@ -429,7 +451,7 @@
     setTimeout(report, 500); // por si alguna ficha terminó de medirse después
   }
 
-  api.onState((s) => { bare = s?.bare === true; setEdit(s?.edit === true); });
+  api.onState((s) => { told(s); setEdit(s?.edit === true); });
   api.onNote((text) => W.setNote(text));
   api.onPomo((raw) => W.setPomo(raw));
   api.onData(() => W.refresh());

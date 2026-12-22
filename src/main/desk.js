@@ -6,12 +6,16 @@
 // Además de los widgets hay carpetas: fichas que agrupan lo que tienes en el escritorio de Windows (accesos directos, archivos) y lo
 // abren con un clic. No mueven ni borran nada: solo guardan qué rutas van en cada una.
 // «Despejar el escritorio» (bare) esconde los iconos de Windows mientras los widgets estén puestos: solo se ve lo de tus carpetas.
+// El fondo animado (wall) es otra ventana, justo debajo de la de los widgets: la dibuja renderer/wall-page.js con los estilos de
+// shared/walls.js, deja pasar todos los clics al escritorio y tapa el fondo de Windows sin cambiarlo. Como también taparía los iconos,
+// mientras esté puesto quedan escondidos (si no, se podrían abrir sin verlos).
 const { BrowserWindow, ipcMain, screen } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 const { ensureExe } = require("../integrations/windows");
 const { shellIcons } = require("../integrations/startapps");
+const { wallOf } = require("../shared/walls");
 
 const KINDS = ["clock", "analog", "cal", "weather", "sys", "pomo", "note", "music", "day"];
 const SIZES = 4; // 0 = pequeña … 3 = enorme
@@ -25,6 +29,7 @@ const cleanApps = (list) => [...new Set((Array.isArray(list) ? list : []).filter
 /**
  * Lo guardado (prefs.desk), saneado: { on, items, bare }. items: [{ id, x, y, size, clear }] en px del área de trabajo; null = nadie los ha
  * organizado (salen los de fábrica). Una carpeta lleva además { name, apps: [rutas] }. bare: los iconos de Windows escondidos.
+ * wall: el estilo del fondo animado ("" = el de Windows) · still: sin movimiento.
  */
 function cleanDesk(raw) {
   const num = (n, max) => (Number.isFinite(Number(n)) ? Math.max(0, Math.min(max, Math.round(Number(n)))) : 0);
@@ -40,7 +45,7 @@ function cleanDesk(raw) {
     ? raw.items.filter(mine).map((i) => ({ id: i.id, x: num(i.x, 20_000), y: num(i.y, 20_000), size: num(i.size, SIZES - 1), clear: i.clear === true,
       ...(FOLDER.test(i.id) ? { name: cleanName(i.name), apps: cleanApps(i.apps) } : {}) }))
     : null;
-  return { on: raw?.on === true, items, bare: raw?.bare === true };
+  return { on: raw?.on === true, items, bare: raw?.bare === true, wall: wallOf(raw?.wall)?.id ?? "", still: raw?.still === true };
 }
 /**
  * Lo que hay en tu escritorio (solo el primer nivel de cada carpeta de `dirs`): { list: [{ path, name }] por nombre, whole }.
@@ -84,8 +89,13 @@ function cleanRects(list, width, height, zoom = 1) {
   }).filter(Boolean);
 }
 
+/** Las fichas que llevan vidrio, con su esquina redonda: el fondo se desenfoca detrás de ellas. */
+const cleanGlass = (list, width, height, zoom = 1) => (Array.isArray(list) ? list.slice(0, 40) : []).filter((r) => r?.glass === true).flatMap((r) =>
+  cleanRects([r], width, height, zoom).map((c) => ({ x: c.x + 1, y: c.y + 1, width: Math.max(1, c.width - 2), height: Math.max(1, c.height - 2), r: Math.max(0, Math.min(60, Math.round((Number(r.r) || 0) * zoom))) })));
+
 /**
- * @param url      () => dirección de la página
+ * @param url      () => dirección de la página · wallUrl() la del fondo animado
+ * @param onBattery () => sin cargador: el fondo animado va a menos cuadros por segundo
  * @param binDir   dónde queda compilado escritorio.cs
  * @param display  () => la pantalla donde está Nimbo
  * @param load     () => lo guardado (prefs.desk) · save(desk) lo guarda
@@ -94,18 +104,24 @@ function cleanRects(list, width, height, zoom = 1) {
  * @param onChange () => se prendió, se apagó o cambió el modo de organizar (el menú se entera)
  * @param desktopDirs () => las carpetas del escritorio de Windows (la tuya y la pública) · openPath(ruta) la abre como un doble clic
  */
-function createDesk({ url, binDir, display, load, save, data, openCard = () => {}, onChange = () => {}, log = () => {}, platform = process.platform,
+function createDesk({ url, wallUrl = () => "", onBattery = () => false, binDir, display, load, save, data, openCard = () => {}, onChange = () => {}, log = () => {}, platform = process.platform,
   desktopDirs = () => [], openPath = async () => "", icons = (files) => shellIcons(files, binDir) }) {
   let win = null, edit = false, placed = false, rects = [];
+  let wallWin = null, glass = []; // la ventana del fondo animado y dónde van los vidrios de las fichas
   let keeper = null, keeperFails = 0;
   let state = cleanDesk(load());
   const alive = () => !!win && !win.isDestroyed();
   const mine = (e) => alive() && e.sender === win.webContents;
-  const tell = () => { if (alive()) win.webContents.send("desk-state", { items: state.items, edit, bare: state.bare }); };
+  const wallAlive = () => !!wallWin && !wallWin.isDestroyed();
+  const said = () => ({ items: state.items, edit, bare: state.bare, wall: state.wall, still: state.still });
+  const tell = () => { if (alive()) win.webContents.send("desk-state", said()); };
+  const wallState = () => ({ id: state.wall, still: state.still, fps: onBattery() ? 15 : 30 });
+  const tellWall = () => { if (wallAlive()) wallWin.webContents.send("wall-state", wallState()); };
+  const tellGlass = () => { if (wallAlive()) wallWin.webContents.send("wall-glass", alive() && !edit ? glass : []); };
 
   // --- escritorio.cs: el que la deja en el fondo (y arriba mientras se organiza) ---
   function keep() {
-    if (!alive()) return;
+    if (!alive() && !wallAlive()) return;
     try {
       if (!keeper) {
         const exe = ensureExe(binDir, path.join(__dirname, "..", "integrations", "escritorio.cs"), "escritorio");
@@ -119,18 +135,19 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
           if (keeper !== child) return;
           keeper = null;
           if (why) log("escritorio: " + why);
-          if (!alive()) return;
-          if (++keeperFails <= 5) setTimeout(keep, 3000); else { log("escritorio: el ayudante se cae; quito los widgets del escritorio hasta el próximo arranque"); close(); }
+          if (!alive() && !wallAlive()) return;
+          if (++keeperFails <= 5) setTimeout(keep, 3000); else { log("escritorio: el ayudante se cae; quito los widgets y el fondo del escritorio hasta el próximo arranque"); close(); closeWall(); }
         };
         child.on("error", (e) => gone(e.message));
         child.on("exit", () => gone());
         // Responde a cada orden cuando la ventana ya quedó en su sitio. Recién abierta está encima de todo: sus fichas solo se muestran
         // cuando él ya la mandó al fondo (si nunca responde no se muestran: mejor eso que unas fichas encima de tus ventanas).
-        child.stdout.on("data", () => { if (keeper === child && alive() && !placed) { placed = true; applyShape(); } });
+        child.stdout.on("data", () => { if (keeper !== child) return; if (alive() && !placed) { placed = true; applyShape(); } if (wallAlive() && wallWin.waiting && wallWin.isVisible()) { wallWin.waiting = false; wallWin.setShape([]); } });
         keeper = child;
       }
-      keeper.stdin.write(`desk ${win.getNativeWindowHandle().readUInt32LE(0)} ${edit ? 1 : 0} ${state.bare ? 1 : 0}\n`);
-    } catch (e) { log("escritorio: no pude lanzar el ayudante (" + e.message + "); sin él los widgets quedarían encima de tus ventanas, así que no se muestran"); close(); }
+      const id = (w) => w.getNativeWindowHandle().readUInt32LE(0);
+      keeper.stdin.write(`wall ${wallAlive() ? id(wallWin) : 0}\ndesk ${alive() ? id(win) : 0} ${edit ? 1 : 0} ${state.bare || wallAlive() ? 1 : 0}\n`);
+    } catch (e) { log("escritorio: no pude lanzar el ayudante (" + e.message + "); sin él los widgets quedarían encima de tus ventanas, así que no se muestran"); close(); closeWall(); }
   }
   function release() { const k = keeper; keeper = null; try { k?.stdin.end(); } catch {} }
 
@@ -162,15 +179,63 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
       setTimeout(() => { if (win === me && alive() && !placed && !edit) log("escritorio: el ayudante no respondió; los widgets no se muestran"); }, 6000);
     });
     // Si algo la cierra desde fuera, que el siguiente «Mostrarlos» no herede el modo de organizar ni un ayudante pendiente de esta ventana
-    me.on("closed", () => { if (win !== me) return; win = null; edit = false; placed = false; release(); onChange(); });
+    me.on("closed", () => { if (win !== me) return; win = null; edit = false; placed = false; settle(); onChange(); });
     me.loadURL(url());
   }
   function close() {
     edit = false; placed = false;
-    release();
     const w = win;
     win = null;
+    settle();
     if (w && !w.isDestroyed()) w.destroy();
+  }
+  /** Se fue una de las dos ventanas: el ayudante sigue con la otra; sin ninguna, se va (y devuelve los iconos de Windows). */
+  function settle() { tellGlass(); if (alive() || wallAlive()) keep(); else release(); }
+
+  // --- El fondo animado ---
+  // ponytail: cubre el área de trabajo, no lo que hay detrás de la barra: así un programa maximizado la tapa entera y Chromium la pone
+  // en pausa solo. Con la barra de Windows (algo transparente) se adivina ahí tu fondo de siempre. Si molesta: toda la pantalla y que
+  // el ayudante avise cuándo está tapada.
+  function openWall() {
+    if (wallAlive() || !state.wall || platform !== "win32") return;
+    const me = (wallWin = new BrowserWindow({
+      ...display().workArea, show: false, frame: false, thickFrame: false, roundedCorners: false, resizable: false, movable: false, minimizable: false, maximizable: false,
+      fullscreenable: false, skipTaskbar: true, focusable: false, hasShadow: false, title: "Nimbo · fondo", backgroundColor: "#05070d",
+      webPreferences: { preload: path.join(__dirname, "wall-preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false },
+    }));
+    me.waiting = true; // recién abierta está encima de todo: no se ve hasta que el ayudante la mande al fondo
+    me.setIgnoreMouseEvents(true); // los clics siguen al escritorio de Windows
+    me.setShape(NONE);
+    me.webContents.on("will-navigate", (e) => e.preventDefault());
+    me.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    me.webContents.on("console-message", (e) => { if (e.level === "error") log(`fondo (página): ${String(e.message).slice(0, 200)}`); });
+    me.webContents.on("render-process-gone", (_e, d) => { log(`fondo: su página se cayó (${d?.reason})`); if (wallWin === me) closeWall(); });
+    me.once("ready-to-show", () => { me.showInactive(); keep(); });
+    me.on("closed", () => { if (wallWin !== me) return; wallWin = null; settle(); onChange(); });
+    me.loadURL(wallUrl());
+  }
+  function closeWall() {
+    const w = wallWin;
+    wallWin = null;
+    settle();
+    if (w && !w.isDestroyed()) w.destroy();
+  }
+  /** Cambiar el fondo: el id de un estilo, o "" para volver al de Windows. */
+  function setWall(id) {
+    id = wallOf(id)?.id ?? "";
+    if (state.wall === id) return;
+    state = { ...state, wall: id };
+    save(state);
+    if (!id) closeWall(); else if (wallAlive()) tellWall(); else openWall();
+    tell();
+    onChange();
+  }
+  function setStill(on) {
+    if (state.still === (on === true)) return;
+    state = { ...state, still: on === true };
+    save(state);
+    tellWall(); tell();
+    onChange();
   }
 
   function setEdit(on) {
@@ -179,7 +244,7 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
     edit = on;
     applyShape();
     keep();
-    tell();
+    tell(); tellGlass();
     onChange();
   }
   function toggle(on) {
@@ -199,10 +264,15 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
     onChange();
   }
 
-  ipcMain.handle("desk-state", (e) => (mine(e) ? { items: state.items, edit, bare: state.bare } : null));
-  ipcMain.on("desk-save", (e, items) => { if (!mine(e)) return; state = cleanDesk({ on: true, items, bare: state.bare }); save(state); });
+  ipcMain.handle("desk-state", (e) => (mine(e) ? said() : null));
+  ipcMain.handle("wall-state", (e) => (wallAlive() && e.sender === wallWin.webContents ? { ...wallState(), glass: alive() && !edit ? glass : [] } : null));
+  ipcMain.on("desk-wall", (e, id) => { if (mine(e)) setWall(id); });
+  ipcMain.on("desk-still", (e, on) => { if (mine(e)) setStill(on); });
+  ipcMain.on("desk-save", (e, items) => { if (!mine(e)) return; state = cleanDesk({ ...state, on: true, items }); save(state); });
   ipcMain.on("desk-bare", (e, on) => { if (mine(e)) setBare(on === true); });
-  ipcMain.on("desk-shape", (e, list) => { if (!mine(e)) return; const b = win.getBounds(); rects = cleanRects(list, b.width, b.height, win.webContents.getZoomFactor()); applyShape(); });
+  ipcMain.on("desk-shape", (e, list) => { if (!mine(e)) return; const b = win.getBounds(); const zoom = win.webContents.getZoomFactor();
+    rects = cleanRects(list, b.width, b.height, zoom); applyShape();
+    glass = cleanGlass(list, b.width, b.height, zoom); tellGlass(); });
   // Si la página pide el modo en el que main ya está, se le repite el estado: así vuelven a coincidir si alguna vez se descuadran
   ipcMain.on("desk-edit", (e, on) => { if (!mine(e)) return; if (edit === (on === true)) tell(); else setEdit(on); });
   ipcMain.on("desk-off", (e) => { if (mine(e)) toggle(false); });
@@ -249,9 +319,11 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
 
   // La pantalla cambió (otra resolución, la barra de Nimbo apareció o se fue): la ventana vuelve a medir el área de trabajo
   function sync() {
-    if (!alive()) return;
-    const a = display().workArea, b = win.getBounds();
-    if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) { win.setBounds(a); applyShape(); }
+    for (const w of [win, wallWin]) {
+      if (!w || w.isDestroyed()) continue;
+      const a = display().workArea, b = w.getBounds();
+      if (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height) { w.setBounds(a); if (w === win) applyShape(); }
+    }
   }
 
   return {
@@ -260,7 +332,11 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
     bare: () => state.bare,
     setBare,
     /** Al arrancar Nimbo: si los dejaste prendidos, salen. */
-    start() { if (state.on) open(); },
+    start() { openWall(); if (state.on) open(); },
+    wall: () => state.wall, setWall,
+    still: () => state.still, setStill,
+    /** Se conectó o se desconectó el cargador. */
+    power: tellWall,
     toggle,
     /** Organizar (los prende si estaban apagados). */
     organize() { if (!alive()) { edit = true; toggle(true); } else setEdit(true); },
@@ -287,16 +363,19 @@ function createDesk({ url, binDir, display, load, save, data, openCard = () => {
   };
 }
 
-module.exports = { createDesk, cleanDesk, cleanRects, listDesktop, iconBatches, KINDS };
+module.exports = { createDesk, cleanDesk, cleanRects, cleanGlass, listDesktop, iconBatches, KINDS };
 
 // Autoprueba: `node src/main/desk.js`
 if (require.main === module) {
   const assert = require("assert");
-  assert.deepStrictEqual(cleanDesk(undefined), { on: false, items: null, bare: false });
-  assert.deepStrictEqual(cleanDesk({ on: "sí", items: "x", bare: "sí" }), { on: false, items: null, bare: false });
-  assert.deepStrictEqual(cleanDesk({ on: true, items: [], bare: true }), { on: true, items: [], bare: true }); // los quitó todos: no vuelven los de fábrica
+  const plain = { wall: "", still: false };
+  assert.deepStrictEqual(cleanDesk(undefined), { on: false, items: null, bare: false, ...plain });
+  assert.deepStrictEqual(cleanDesk({ on: "sí", items: "x", bare: "sí", wall: "../otro", still: 1 }), { on: false, items: null, bare: false, ...plain });
+  assert.deepStrictEqual(cleanDesk({ wall: "aurora", still: true }), { on: false, items: null, bare: false, wall: "aurora", still: true });
+  assert.deepStrictEqual(cleanGlass([{ x: 9, y: 19, width: 102, height: 52, glass: true, r: 18 }, { x: 0, y: 0, width: 5, height: 5 }, null], 800, 600), [{ x: 10, y: 20, width: 100, height: 50, r: 18 }]);
+  assert.deepStrictEqual(cleanDesk({ on: true, items: [], bare: true }), { on: true, items: [], bare: true, ...plain }); // los quitó todos: no vuelven los de fábrica
   assert.deepStrictEqual(cleanDesk({ on: true, items: [{ id: "clock", x: 12.6, y: -5, size: 9, clear: 1 }, { id: "clock", x: 1, y: 1 }, { id: "virus", x: 1, y: 1 }, null, { id: "note", x: "40", y: 1e9, size: 2, clear: true }] }),
-    { on: true, items: [{ id: "clock", x: 13, y: 0, size: 3, clear: false }, { id: "note", x: 40, y: 20_000, size: 2, clear: true }], bare: false });
+    { on: true, items: [{ id: "clock", x: 13, y: 0, size: 3, clear: false }, { id: "note", x: 40, y: 20_000, size: 2, clear: true }], bare: false, ...plain });
   assert.deepStrictEqual(cleanRects([{ x: 10.4, y: 20, width: 100, height: 50 }, { x: -5, y: 0, width: 30, height: 9999 }, { x: 900, y: 0, width: 10, height: 10 }, { x: "a" }, null], 800, 600),
     [{ x: 10, y: 20, width: 100, height: 50 }, { x: 0, y: 0, width: 30, height: 600 }]);
   assert.deepStrictEqual(cleanRects("no", 800, 600), []);

@@ -29,6 +29,7 @@ const SECTIONS = [
   ] },
   { id: "screen", icon: "▭", name: t("En pantalla"), lead: t("Dónde vive Nimbo y qué muestra a su alrededor. También puedes arrastrarlo: cerca de un borde se pega ahí."), items: [
     ["dock", t("Arriba o abajo es una fila; a los lados, una columna (soltado en la mitad de abajo, Nimbo queda abajo); flotando, una nube con tus últimos programas.")],
+    ["wall", t("Un fondo que se mueve, detrás de tus widgets. Tu fondo de Windows no se cambia: vuelve al quitarlo o al cerrar Nimbo.")],
     ["taskbar", t("Tus programas abiertos y anclados viven junto a Nimbo y la barra de Windows se esconde.")],
     ["mini", t("Para jugar: Nimbo se encoge a una nubecita en una esquina, sin sonidos ni tarjetas.")],
     ["mini-corner", t("En qué esquina queda el modo mini.")],
@@ -126,7 +127,7 @@ function settingRow(id, help) {
       const seg = $("div", "seg");
       for (const s of radios) { const b = $("button", s.checked ? "on" : "", s.label); b.type = "button"; b.disabled = !s.enabled || !it.enabled; b.onclick = () => act(id, s.i); seg.append(b); }
       c.append(seg);
-      for (const s of it.sub.filter((x) => x.type !== "radio")) c.append(btn(s.label, () => act(id, s.i)));
+      for (const s of it.sub.filter((x) => x.type !== "radio")) { const b = btn(s.label, () => act(id, s.i), s.checked ? "main" : ""); b.disabled = !s.enabled; c.append(b); }
     } else {
       // Mezcla (casillas, acciones): cada una como su propio control
       const box = $("div", "");

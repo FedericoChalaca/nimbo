@@ -5,7 +5,8 @@
 // Órdenes por la entrada estándar:  desk <hwnd> [0|1] [0|1]  ·  desk 0 = soltarla
 //   el primer 1 = dejarla arriba (estás organizando los widgets); el segundo 1 = «despejar el escritorio»: esconder los iconos de
 //   Windows para que solo se vea lo de Nimbo (ver Icons). Vuelven con un 0, y siempre que este programa se va.
-// A cada orden responde «ok» por la salida cuando la ventana ya quedó en su sitio (desk.js espera eso para mostrar las fichas).
+//   wall <hwnd> = la ventana del fondo animado: va siempre justo debajo de la de los widgets (o sola, si no hay)  ·  wall 0 = no hay
+// A cada orden «desk» responde «ok» por la salida cuando la ventana ya quedó en su sitio (desk.js espera eso para mostrar las fichas).
 // Argumento: el id del proceso de Nimbo. Solo toca ventanas de ESE proceso, y si Nimbo deja de existir o cierra la entrada, se cierra.
 using System;
 using System.Diagnostics;
@@ -37,8 +38,17 @@ static class Escritorio {
   const uint FLAGS = 0x0001 | 0x0002 | 0x0010; // sin cambiar tamaño ni lugar, y sin quitarle el foco a nadie
   static readonly IntPtr TOP = IntPtr.Zero, BOTTOM = new IntPtr(1), TOPMOST = new IntPtr(-1), NOTOPMOST = new IntPtr(-2);
 
+  delegate void WinEvent(IntPtr hook, uint ev, IntPtr h, int obj, int child, uint thread, uint time);
+  [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint m; public IntPtr w, l; public uint t; public int x, y; }
+  [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEvent f, uint pid, uint thread, uint flags);
+  [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+  [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
+  static readonly AutoResetEvent front = new AutoResetEvent(false); // cambió la ventana del frente
+  static WinEvent onFront; // guardado: si el recolector se lo lleva, Windows llamaría a la nada
+
   static readonly object gate = new object();
   static volatile IntPtr desk = IntPtr.Zero;
+  static volatile IntPtr wall = IntPtr.Zero; // la del fondo animado
   static bool keepUp = false;
   static bool fresh = false; // acaba de llegar una orden: recién abierta, la ventana está encima de todo
   static volatile bool lifted = false; // «Mostrar escritorio» está puesto: hay que mirar seguido (que siga encima del escritorio, y bajarla a tiempo)
@@ -64,11 +74,19 @@ static class Escritorio {
   // de la que tenía delante, y una ventana corriente que queda delante de una «siempre encima» pasa a serlo. «Siempre encima» solo
   // mientras se organizan los widgets, y ni así mientras el escritorio esté mostrado.
   static void Tick() {
-    IntPtr d = desk;
-    if (d == IntPtr.Zero || !IsWindow(d)) { desk = IntPtr.Zero; lifted = false; return; }
+    if (desk != IntPtr.Zero && !IsWindow(desk)) desk = IntPtr.Zero;
+    if (wall != IntPtr.Zero && !IsWindow(wall)) wall = IntPtr.Zero;
+    IntPtr d = desk != IntPtr.Zero ? desk : wall, w = wall;
+    if (d == IntPtr.Zero) { lifted = false; return; }
+    Order(d, w);
+    // El fondo, justo debajo de los widgets (también mientras se organizan: así se ve el escritorio y no tus programas)
+    if (w != IntPtr.Zero && w != d && GetWindow(d, 2) != w) SetWindowPos(w, d, 0, 0, 0, 0, FLAGS);
+  }
+  static void Order(IntPtr d, IntPtr w) {
     IntPtr host = IntPtr.Zero, lastTop = IntPtr.Zero, prev = IntPtr.Zero;
     bool seenDesk = false, under = false, raised = false, appUnder = false, topBelow = false;
     EnumWindows((h, l) => { // de arriba hacia abajo
+      if (h == w && h != d) return true; // el fondo animado va con los widgets: no cuenta como programa
       if (h == d) { seenDesk = true; if (host != IntPtr.Zero) under = true; return true; } // quedó debajo del escritorio: no se ve
       bool vis = IsWindowVisible(h);
       if (host != IntPtr.Zero) { if (vis && !IsDeskClass(ClassOf(h)) && !Cloaked(h)) { raised = true; return !under && !seenDesk; } return true; } // algo a la vista debajo del escritorio: está levantado
@@ -150,11 +168,12 @@ static class Escritorio {
       while ((line = input.ReadLine()) != null) {
         var p = line.Trim().Split(' ');
         long v;
-        if (p.Length < 2 || p[0] != "desk" || !long.TryParse(p[1], out v)) continue;
+        if (p.Length < 2 || (p[0] != "desk" && p[0] != "wall") || !long.TryParse(p[1], out v)) continue;
         var h = new IntPtr(v);
         uint pid = 0;
         if (v != 0) { GetWindowThreadProcessId(h, out pid); if (!IsWindow(h) || pid != parent) continue; } // solo ventanas de Nimbo
-        lock (gate) { desk = h; keepUp = p.Length > 2 && p[2] == "1"; bare = v != 0 && p.Length > 3 && p[3] == "1"; fresh = true; try { Tick(); } catch { } try { Icons(); } catch { } }
+        if (p[0] == "wall") { lock (gate) { wall = h; } continue; } // la acomoda la orden «desk» que viene detrás
+        lock (gate) { desk = h; keepUp = p.Length > 2 && p[2] == "1"; bare = (v != 0 || wall != IntPtr.Zero) && p.Length > 3 && p[3] == "1"; fresh = true; try { Tick(); } catch { } try { Icons(); } catch { } }
         try { output.Write(ok, 0, ok.Length); output.Flush(); } catch { }
       }
       Leave(); // Nimbo cerró la entrada
@@ -164,17 +183,24 @@ static class Escritorio {
     // cambiado: al cambiar la ventana que está al frente o las dos vecinas de la de los widgets (con el escritorio ya al frente,
     // «Mostrar escritorio» no cambia la primera pero sí las segundas) y un segundo más, mientras el escritorio siga mostrado, y por
     // si acaso cada 2 s. Preguntar esas tres cosas no cuesta nada.
-    // ponytail: sondeo; si algún día se nota el cuarto de segundo al mostrar el escritorio, SetWinEventHook(EVENT_SYSTEM_FOREGROUND)
+    // Con «Mostrar escritorio» el fondo de Windows se asomaría ese cuarto de segundo: Windows avisa cuando cambia la ventana del frente
+    // (SetWinEventHook) y ahí se mira seguido un momento.
+    var hook = new Thread(() => {
+      onFront = (a, b, c, i, j, t, u) => front.Set();
+      if (SetWinEventHook(3, 3, IntPtr.Zero, onFront, 0, 0, 0) == IntPtr.Zero) return;
+      MSG m; while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) DispatchMessage(ref m);
+    }) { IsBackground = true };
+    hook.Start();
     IntPtr lastFg = IntPtr.Zero, lastBelow = IntPtr.Zero, lastAbove = IntPtr.Zero;
     int burst = 0;
     for (int n = 0; ; n++) {
       if (parent != 0 && n % 8 == 0) { try { Process.GetProcessById((int)parent); } catch { Leave(); } }
-      IntPtr d = desk, fg = GetForegroundWindow();
-      IntPtr below = d == IntPtr.Zero ? IntPtr.Zero : GetWindow(d, 2), above = d == IntPtr.Zero ? IntPtr.Zero : GetWindow(d, 3);
-      if (fg != lastFg || below != lastBelow || above != lastAbove) { lastFg = fg; lastBelow = below; lastAbove = above; burst = 4; }
+      IntPtr high = desk != IntPtr.Zero ? desk : wall, low = wall != IntPtr.Zero ? wall : desk, fg = GetForegroundWindow();
+      IntPtr below = low == IntPtr.Zero ? IntPtr.Zero : GetWindow(low, 2), above = high == IntPtr.Zero ? IntPtr.Zero : GetWindow(high, 3);
+      if (fg != lastFg || below != lastBelow || above != lastAbove) { lastFg = fg; lastBelow = below; lastAbove = above; burst = 12; }
       // (y de paso, despejado: si el Explorador se reinició o volvió a mostrar sus iconos, se esconden otra vez)
       if (burst > 0 || lifted || n % 8 == 0) { if (burst > 0) burst--; lock (gate) { try { Tick(); } catch { } if (bare) { try { Icons(); } catch { } } } }
-      Thread.Sleep(250);
+      if (front.WaitOne(burst > 4 ? 40 : 250)) burst = 12;
     }
   }
 }

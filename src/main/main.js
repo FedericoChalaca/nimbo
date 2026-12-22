@@ -16,6 +16,7 @@ const { createLol } = require("../integrations/lol");
 const { createLolWindow } = require("./lol-window");
 const { createTaskbar, BAR_H: TASKBAR_H } = require("./taskbar");
 const { createDesk } = require("./desk");
+const { WALLS } = require("../shared/walls");
 const { createVillage } = require("./village");
 const { createWake, createLive } = require("../integrations/wake");
 const { createWindows, AUMID } = require("../integrations/windows");
@@ -1028,6 +1029,8 @@ let pomoRaw = null;
 ipcMain.on("pomo", (e, raw) => { if (!fromIsland(e)) return; pomoRaw = String(raw ?? "").slice(0, 400); desk.pomo(pomoRaw); });
 const desk = createDesk({
   url: () => `nimbo://escritorio/src/renderer/desk.html?lang=${lang()}`,
+  wallUrl: () => "nimbo://fondo/src/renderer/wall.html",
+  onBattery: () => powerMonitor.isOnBatteryPower(),
   binDir: path.join(app.getPath("userData"), "bin"),
   display: () => displayOf(dockState()),
   load: () => prefs.desk,
@@ -1061,6 +1064,7 @@ ipcMain.handle("prep-list", (e) => (fromIsland(e) ? gamePrep.list().catch((err) 
 ipcMain.on("prep-pick", (e, key, on) => { if (fromIsland(e)) gamePrep.pick(String(key), on === true); });
 ipcMain.handle("prep-close", (e, req) => (fromIsland(e) ? gamePrep.close(req).catch((err) => { barraLog("preparar para jugar: " + err.message); return null; }) : null));
 app.on("before-quit", () => desk.stop());
+app.whenReady().then(() => { for (const e of ["on-battery", "on-ac"]) powerMonitor.on(e, () => desk.power()); });
 // La agenda (pastilla): tus próximos eventos de Google Calendar.
 ipcMain.handle("agenda", async () => (google.connected() ? google.events(7).catch(() => null) : null));
 ipcMain.on("agenda-open", (_e, link) => { if (/^https:\/\/www\.google\.com\/calendar\//.test(String(link))) shell.openExternal(String(link)); });
@@ -2060,6 +2064,16 @@ function menuTemplate() {
       ],
     },
     {
+      // El fondo de Windows no se cambia: el animado es una ventana de Nimbo que va encima de él y debajo de todo lo demás
+      id: "wall", label: t("Fondo de pantalla animado"),
+      visible: process.platform === "win32",
+      submenu: [
+        ...[{ id: "", name: "El de Windows" }, ...WALLS].map((w) => ({ label: t(w.name), type: "radio", checked: desk.wall() === w.id, click: () => desk.setWall(w.id) })),
+        { type: "separator" },
+        { label: t("Fondo quieto (sin movimiento)"), type: "checkbox", checked: desk.still(), enabled: desk.wall() !== "", click: (item) => desk.setStill(item.checked) },
+      ],
+    },
+    {
       // También se puede arrastrar: cerca de un borde se pega ahí; lejos, queda flotando.
       id: "dock", label: t("Posición de Nimbo"),
       submenu: [["top", t("Arriba")], ["bottom", t("Abajo")], ["left", t("A la izquierda")], ["right", t("A la derecha")], ["float", t("Flotando")]].map(([edge, label]) => ({
@@ -2130,7 +2144,7 @@ function menuTemplate() {
 }
 // El menú rápido (clic derecho en Nimbo y en su ícono de la bandeja): lo de todos los días a la vista y el resto en «Más opciones».
 // (Hasta la 0.9.64 eran los 32 renglones seguidos: no cabía en la pantalla y había que bajar con una flecha.)
-const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "prep", "update-now"], ["mini", "taskbar", "desk", "dock", "theme", "mute"]];
+const QUICK = [["options", "setup"], ["new-chat", "mail-open", "village", "prep", "update-now"], ["mini", "taskbar", "desk", "wall", "dock", "theme", "mute"]];
 function quickMenu() {
   const all = menuTemplate().filter((m) => m.type !== "separator" && m.visible !== false);
   const pick = (id) => all.find((m) => m.id === id);
